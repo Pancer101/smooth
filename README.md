@@ -49,6 +49,10 @@ closer look and draw on it. If you do nothing, it goes away by itself, and is in
 of their own (`timer 10`, `yt lo-fi`, `gh rust`), and the web. A right click on an app pins it, runs it as administrator, shows where
 its file is, or uninstalls it.
 
+In *Pinned*, drag one icon onto another to swap them. Select *New folder*, type a name and press Enter.
+Drag pinned apps onto the folder to add them. Inside, drag an app onto *Back* to move it out.
+Right-click a folder to rename it or choose *Ungroup* to put its apps back in *Pinned*.
+
 **Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete to close.
 
 **AI plan limits** of all your accounts are one small mark on the bar, a ring for each that empties as the plan is used,

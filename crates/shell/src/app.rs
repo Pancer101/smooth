@@ -1052,14 +1052,16 @@ impl App {
             Msg::Uninstalled(id, name, Ok(())) => {
                 st.apps.retain(|a| a.id != id);
                 st.icons.borrow_mut().remove(&id);
-                let start = st.cfg.bar.start_pins.clone().filter(|v| v.contains(&id));
-                let bar = Some(st.pins().to_vec()).filter(|v| v.contains(&id));
-                if start.is_some() || bar.is_some() {
-                    let without = |v: Vec<String>| v.into_iter().filter(|p| *p != id).collect::<Vec<_>>();
-                    let (start, bar) = (start.map(without), bar.map(without));
+                let bar = st.pins().contains(&id).then(|| st.pins().to_vec());
+                if st.cfg.bar.start_pins.as_ref().is_some_and(|v| v.contains(&id)) || bar.is_some() {
                     self.set(|c| {
-                        c.bar.start_pins = start.or(c.bar.start_pins.take());
-                        c.bar.pins = bar.or(c.bar.pins.take());
+                        if let Some(start) = &mut c.bar.start_pins {
+                            start.set_pin(&id, false);
+                        }
+                        if let Some(mut pins) = bar {
+                            pins.retain(|p| *p != id);
+                            c.bar.pins = Some(pins);
+                        }
                     });
                 }
                 self.windows();
@@ -1383,7 +1385,11 @@ impl App {
         let st = &mut self.st;
         let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
         let mend = |v: &[String]| smooth_core::tasks::mend(v, &st.shortcuts, &apps);
-        let (bar, start) = (st.cfg.bar.pins.as_deref().map(mend), st.cfg.bar.start_pins.as_deref().map(mend));
+        let bar = st.cfg.bar.pins.as_deref().map(mend);
+        let mut start = st.cfg.bar.start_pins.clone();
+        if let Some(pins) = &mut start {
+            pins.mend(|id| smooth_core::tasks::mend_pin(id, &st.shortcuts, &apps));
+        }
         st.taskbar_pins = mend(&st.taskbar_pins);
         self.set(|c| (c.bar.pins, c.bar.start_pins) = (bar, start));
     }
@@ -1696,6 +1702,7 @@ impl App {
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
             What::Start => {
+                self.st.start_folder = None;
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 (self.st.results, self.st.selected) = (vec![], 0);
                 self.set_field(Some(Field::Search));
@@ -1747,6 +1754,10 @@ impl App {
     }
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
+        if matches!(self.grab, crate::input::Grab::Start { .. }) {
+            win::capture(None);
+            self.let_go();
+        }
         self.clear_tray_menu();
         self.close_menu();
         self.shown.tip = None;

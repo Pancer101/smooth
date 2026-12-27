@@ -2,24 +2,19 @@
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::i18n::tr;
+use smooth_core::start::{Folder, Pin, Tile};
 use smooth_core::{rect, Rect};
 
 const PAD: f32 = 18.0;
 const COLS: usize = 6;
 const TILE: f32 = 92.0;
+const HEADER: f32 = 40.0;
 pub const ROWS: usize = 7;
 const ROW: f32 = 50.0;
 /// The card next to the results: its picture, names and button, and a line for everything else that can be done.
 const CARD: f32 = 198.0;
 const LINE: f32 = 34.0;
 
-/// What is pinned in Start: the user's choice, or else the taskbar's pins.
-pub fn pinned(st: &State) -> Vec<String> {
-    match &st.cfg.bar.start_pins {
-        Some(p) => p.clone(),
-        None => st.pins().to_vec(),
-    }
-}
 /// The apps listed below the pins.
 fn listed(st: &State) -> &[smooth_platform::apps::App] {
     if st.cfg.search.all_apps {
@@ -32,6 +27,24 @@ fn searching(st: &State) -> bool {
     !st.draft(Field::Search).trim().is_empty()
 }
 
+/// At rest show up to three rows of pins and a glimpse of the list below.
+fn list_height(st: &State, visible: bool) -> f32 {
+    let folder = st.start_folder();
+    let count = match (folder, &st.cfg.bar.start_pins) {
+        (Some(f), _) => f.apps.len(),
+        (_, Some(p)) => p.0.len(),
+        _ => st.pins().len(),
+    };
+    let rows = count.div_ceil(COLS).max(1);
+    let pins = if visible { rows.min(3) } else { rows } as f32 * TILE;
+    if folder.is_some() {
+        return pins;
+    }
+    let files = if recent(st) > 0 { 34.0 + recent(st).div_ceil(2) as f32 * 48.0 } else { 0.0 };
+    let apps = if listed(st).is_empty() { 0.0 } else { 34.0 + TILE * if visible { 2.4 } else { listed(st).len().div_ceil(COLS) as f32 } };
+    HEADER + pins + files + apps
+}
+
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     if searching(st) {
         let list = (st.results.len().min(ROWS) as f32 * ROW).max(CARD + 3.0 * LINE);
@@ -39,30 +52,37 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
         let list = st.results.iter().take(ROWS).map(|h| CARD + h.more.len() as f32 * LINE).fold(list, f32::max);
         return (800.0f32.min(ctx.w - 24.0), PAD + 48.0 + 12.0 + list + 12.0 + 20.0 + PAD);
     }
-    let pins = pinned(st).len().div_ceil(COLS).clamp(1, 3) as f32;
-    let recent = if st.cfg.search.recent { st.recent.len().min(6).div_ceil(2) as f32 } else { 0.0 };
-    // Pins, recent files and the beginning of all apps, so that it is clear there is more below.
-    let apps = if listed(st).is_empty() { 0.0 } else { 34.0 + 2.4 * TILE };
-    let list = 30.0 + pins * TILE + if recent > 0.0 { 34.0 + recent * 48.0 } else { 0.0 } + apps;
+    let list = list_height(st, true) + if st.start_folder().is_some() { HEADER } else { 0.0 };
     (640.0, (PAD + 48.0 + 12.0 + list + 10.0 + 40.0 + PAD).min(ctx.h - 24.0))
 }
 
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(PAD, PAD);
-    let top = a.cut_top(48.0);
-    ui.field(top, Field::Search, tr("Search apps, files and the web"), Some(g::SEARCH), 15.0);
+    let mut top = a.cut_top(48.0);
+    if st.field == Some(Field::FolderName) {
+        let cancel = top.cut_right(46.0).center(38.0, 38.0);
+        let save = top.cut_right(46.0).center(38.0, 38.0);
+        ui.field(top, Field::FolderName, tr("Folder name"), Some(g::FOLDER), 15.0);
+        ui.icon_button(save, g::CHECK, tr("Save"), Act::Submit(Field::FolderName)).tip = Some(tr("Save").into());
+        ui.icon_button(cancel, g::CLOSE, tr("Cancel"), Act::Field(Field::Search)).tip = Some(tr("Cancel").into());
+    } else {
+        ui.field(top, Field::Search, tr("Search apps, files and the web"), Some(g::SEARCH), 15.0);
+    }
     a.cut_top(12.0);
     if searching(st) {
         return results(ui, a);
     }
     let mut foot = a.cut_bottom(40.0);
     a.cut_bottom(10.0);
-    let list = 30.0
-        + pinned(st).len().div_ceil(COLS).max(1) as f32 * TILE
-        + if recent(st) > 0 { 34.0 + recent(st).div_ceil(2) as f32 * 48.0 } else { 0.0 }
-        + if listed(st).is_empty() { 0.0 } else { 34.0 + listed(st).len().div_ceil(COLS) as f32 * TILE };
-    ui.out.body = Some((a, list));
+    if let Some(f) = st.start_folder() {
+        let mut row = a.cut_top(HEADER);
+        ui.button(row.cut_left(112.0).inset(0.0, 4.0), Some(g::BACK), tr("Back"), Kind::Normal, Act::BackToPins);
+        let edit = row.cut_right(HEADER).center(34.0, 34.0);
+        ui.text(&f.name, row.inset(14.0, 0.0), 15.0, 600, c.text);
+        ui.icon_button(edit, g::EDIT, tr("Rename"), Act::EditFolder(Some(f.id))).tip = Some(tr("Rename").into());
+    }
+    ui.out.body = Some((a, list_height(st, false)));
 
     let me = foot.cut_left(260.0);
     let pic = rect(me.x, me.cy() - 15.0, 30.0, 30.0);
@@ -90,26 +110,79 @@ fn recent(st: &State) -> usize {
     }
 }
 
-fn tile(ui: &mut Ui, r: Rect, id: &str) {
+fn app_icon(ui: &Ui, r: Rect, id: &str) {
+    let key = ui.st.cfg.bar.icons.get(id).map_or(id, |s| s.as_str());
+    ui.picture(&IconRef::App(key.into()), r);
+}
+
+fn folder_icon(ui: &Ui, r: Rect, f: &Folder) {
+    let (x, y) = (r.x, r.y);
+    ui.p.fill(rect(x, y, 19.0, 16.0), 5.0, ui.c.accent);
+    ui.p.fill(rect(x, y + 4.0, 40.0, 36.0), 7.0, ui.c.accent);
+    for (i, id) in f.apps.iter().take(4).enumerate() {
+        let q = rect(x + 5.0 + (i % 2) as f32 * 16.0, y + 7.0 + (i / 2) as f32 * 16.0, 14.0, 14.0);
+        app_icon(ui, q, id);
+    }
+}
+
+pub fn drag_icon(ui: &Ui, tile: &Tile) {
+    let r = ui.p.area();
+    match tile {
+        Tile::App(id) => app_icon(ui, r, id),
+        Tile::Folder(id) => {
+            if let Some(f) = ui.st.cfg.bar.start_pins.as_ref().and_then(|p| p.folder(*id)) {
+                folder_icon(ui, r, f);
+            }
+        }
+    }
+}
+
+fn tile(ui: &mut Ui, r: Rect, id: &str, pinned: bool) {
     let name = ui.st.app_name(id);
     let q = r.inset(4.0, 3.0);
-    ui.spot(q, &name, 16.0, Act::Launch(id.into())).alt = Act::Open(What::Menu(Menu::StartApp(id.into())));
-    let key = ui.st.cfg.bar.icons.get(id).map_or(id, |s| s.as_str());
-    ui.picture(&IconRef::App(key.into()), rect(q.cx() - 20.0, q.y + 12.0, 40.0, 40.0));
+    let act = if pinned { Act::StartTile(Tile::App(id.into())) } else { Act::Launch(id.into()) };
+    ui.spot(q, &name, 16.0, act).alt = Act::Open(What::Menu(Menu::StartApp(id.into())));
+    app_icon(ui, rect(q.cx() - 20.0, q.y + 12.0, 40.0, 40.0), id);
     ui.center(&name, rect(q.x + 5.0, q.bottom() - 28.0, q.w - 10.0, 20.0), 12.0, 400, ui.c.text);
 }
 
 pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area();
-    ui.text(tr("Pinned"), a.cut_top(30.0).inset(6.0, 0.0), 13.0, 600, c.dim);
-    let pins = pinned(st);
-    if pins.is_empty() {
+    if let Some(f) = st.start_folder() {
+        if f.apps.is_empty() {
+            ui.center(tr("Drag pinned apps onto this folder to add them"), a.cut_top(TILE), 13.0, 400, c.dim);
+        }
+        for row in f.apps.chunks(COLS) {
+            for (id, r) in row.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
+                tile(ui, r, id, true);
+            }
+        }
+        return;
+    }
+    let mut header = a.cut_top(HEADER).inset(6.0, 0.0);
+    let new = tr("New folder");
+    let w = ui.p.measure(new, 13.0, 600) + 48.0;
+    ui.button(header.cut_right(w).inset(0.0, 5.0), Some(g::ADD), new, Kind::Normal, Act::EditFolder(None));
+    ui.text(tr("Pinned"), header, 13.0, 600, c.dim);
+    let pins = st.start_pins();
+    if pins.0.is_empty() {
         ui.text(tr("Right-click an app to pin it here"), a.cut_top(TILE).inset(6.0, 0.0), 13.0, 400, c.faint);
     }
-    for row in pins.chunks(COLS) {
-        for (id, r) in row.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
-            tile(ui, r, id);
+    for row in pins.0.chunks(COLS) {
+        for (pin, r) in row.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
+            match pin {
+                Pin::App(id) => tile(ui, r, id, true),
+                Pin::Folder(f) => {
+                    let q = r.inset(4.0, 3.0);
+                    let s = ui.spot(q, &f.name, 16.0, Act::StartTile(Tile::Folder(f.id)));
+                    s.alt = Act::Open(What::Menu(Menu::StartFolder(f.id)));
+                    s.detail = tr("Folder").into();
+                    s.tip = Some(f.name.clone());
+                    folder_icon(ui, rect(q.cx() - 20.0, q.y + 12.0, 40.0, 40.0), f);
+                    ui.center(&f.name, rect(q.x + 5.0, q.bottom() - 28.0, q.w - 10.0, 20.0), 12.0, 400, c.text);
+                }
+            }
         }
     }
     if recent(st) > 0 {
@@ -131,7 +204,7 @@ pub fn body(ui: &mut Ui) {
     }
     for row in listed(st).chunks(COLS) {
         for (app, r) in row.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
-            tile(ui, r, &app.id);
+            tile(ui, r, &app.id, false);
         }
     }
 }

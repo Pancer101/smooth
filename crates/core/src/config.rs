@@ -203,7 +203,8 @@ pub struct Bar {
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
     pub icons: BTreeMap<String, String>,
-    pub start_pins: Option<Vec<String>>,
+    /// Start follows the bar until its first edit.
+    pub start_pins: Option<crate::start::StartPins>,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
 }
@@ -450,6 +451,9 @@ impl Config {
         }
         let mut seen = std::collections::HashSet::new();
         self.bar.order.retain(|i| seen.insert(*i));
+        if let Some(pins) = &mut self.bar.start_pins {
+            pins.repair();
+        }
         for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
             if !self.bar.order.contains(&must) {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);

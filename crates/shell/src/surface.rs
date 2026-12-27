@@ -55,6 +55,24 @@ pub enum Place {
     Body(usize),
 }
 
+/// One small layer follows the pointer without repainting the grid. Losing capture drops it too.
+pub struct DragIcon {
+    host: ContainerVisual,
+    layer: Layer,
+}
+
+impl DragIcon {
+    pub fn move_to(&self, x: f32, y: f32, scale: f32) {
+        let _ = self.layer.visual.SetOffset(Vector3 { X: ((x - 20.0) * scale).round(), Y: ((y - 30.0) * scale).round(), Z: 0.0 });
+    }
+}
+
+impl Drop for DragIcon {
+    fn drop(&mut self) {
+        let _ = self.host.Children().and_then(|c| c.Remove(&self.layer.visual));
+    }
+}
+
 /// The scrolled part. It is painted in strips, and only the ones near the view exist.
 struct Body {
     clip: ContainerVisual,
@@ -607,6 +625,14 @@ impl Page {
         host.Children()?.InsertAbove(&v, &above)?;
         self.gone.push((host, v.cast()?, Instant::now() + time));
         Ok(())
+    }
+
+    pub fn drag_icon(&self, cx: &Cx, tile: &smooth_core::start::Tile) -> Result<DragIcon> {
+        let layer = cx.gfx.layer()?;
+        layer.paint(40.0, 40.0, cx.scale, |p| views::start::drag_icon(&Ui::new(p, cx.st, cx.ctx), tile))?;
+        layer.visual.SetOpacity(0.85)?;
+        self.above.Children()?.InsertAtTop(&layer.visual)?;
+        Ok(DragIcon { host: self.above.clone(), layer })
     }
 
     pub fn levels(&self, v: &[f32; 5], time: Duration) {

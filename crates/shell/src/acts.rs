@@ -8,6 +8,7 @@ use crate::views::topic;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
+use smooth_core::start::Tile;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::{quickadd, Rect};
@@ -80,13 +81,33 @@ impl App {
                 self.set(|c| c.bar.pins = Some(v));
             }
             Act::StartPin(id, on) => {
-                let mut v = crate::views::start::pinned(&self.st);
-                v.retain(|p| *p != id);
-                if on {
-                    v.push(id);
-                }
+                let mut v = self.st.start_pins();
+                v.set_pin(&id, on);
                 self.set(|c| c.bar.start_pins = Some(v));
             }
+            Act::StartTile(Tile::App(id)) => self.launch(id, false),
+            Act::StartTile(Tile::Folder(id)) => self.show_folder(Some(id)),
+            Act::BackToPins => self.show_folder(None),
+            Act::EditFolder(id) => {
+                self.show_folder(id);
+                let mut name = TextBox::new(self.st.start_folder().map_or(tr("New folder"), |f| &f.name));
+                name.select_all();
+                self.st.drafts.insert(Field::FolderName, name);
+                self.set_field(Some(Field::FolderName));
+            }
+            Act::Ungroup(id) => {
+                self.show_folder(None);
+                self.set(|c| {
+                    if let Some(p) = &mut c.bar.start_pins {
+                        p.ungroup(id);
+                    }
+                });
+            }
+            Act::MoveOut(id, app) => self.set(|c| {
+                if let Some(p) = &mut c.bar.start_pins {
+                    p.move_out(id, &app);
+                }
+            }),
             Act::Uninstall(id) => {
                 self.expect();
                 self.close(false);
@@ -524,6 +545,13 @@ impl App {
         self.dirty |= topic::AGENDA;
     }
 
+    pub fn show_folder(&mut self, id: Option<u32>) {
+        self.show_focus(None);
+        self.set_field(Some(Field::Search));
+        self.st.start_folder = id;
+        self.dirty |= topic::VIEW;
+    }
+
     /// Enter in a field, or the button next to it.
     pub fn submit(&mut self, f: Field) {
         let text = self.st.draft(f).trim().to_string();
@@ -533,6 +561,19 @@ impl App {
         };
         match f {
             Field::Search | Field::Filter | Field::Clips => {}
+            Field::FolderName => {
+                if text.is_empty() {
+                    return;
+                }
+                let mut pins = self.st.start_pins();
+                if let Some(id) = self.st.start_folder {
+                    pins.rename(id, &text);
+                } else {
+                    pins.new_folder(&text);
+                }
+                self.set(|c| c.bar.start_pins = Some(pins));
+                self.show_folder(self.st.start_folder);
+            }
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.

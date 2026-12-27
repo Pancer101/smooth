@@ -3,7 +3,7 @@ use crate::acts::At;
 use crate::app::{App, Tick};
 use crate::overlay::{Cargo, Panel, Side, Slot};
 use crate::state::*;
-use crate::surface::{Place, Poke};
+use crate::surface::{DragIcon, Place, Poke};
 use crate::ui::Role;
 use crate::uia::Ask;
 use crate::views::topic;
@@ -12,6 +12,7 @@ use smooth_core::config::{Bar, Island};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
 use smooth_core::layout::{drop_index, move_item};
+use smooth_core::start::Tile;
 use smooth_core::{rect, Rect};
 use smooth_platform::{audio, clipboard, keys, taskbar, util, wins};
 use std::sync::atomic::Ordering::Relaxed;
@@ -31,6 +32,7 @@ pub enum Grab {
         x: f32,
         y: f32,
         drag: Option<String>,
+        pin: Option<Tile>,
         take: Option<u64>,
     },
     /// The slider and its box, and whether it is one of the thick ones.
@@ -38,6 +40,13 @@ pub enum Grab {
     Text(Field, Slot),
     /// An app being moved along the bar.
     App(String, isize),
+    Start {
+        win: isize,
+        slot: Slot,
+        folder: Option<u32>,
+        pin: Tile,
+        icon: Option<DragIcon>,
+    },
     Island(Island),
     /// A window hanging on the pointer by its picture.
     Window,
@@ -125,6 +134,16 @@ impl App {
                     self.take_out(id, scale);
                 }
             }
+            Grab::Press { win, slot, place, x: px, y: py, pin: Some(pin), button: Button::Left, .. } => {
+                if *win == h && (x - px).hypot(y - py) > APP_DRAG {
+                    let (slot, place, pin) = (*slot, *place, pin.clone());
+                    self.hide_tip();
+                    self.feel(n, slot, place, None);
+                    let icon = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.drag_icon(cx, &pin)).and_then(Result::ok);
+                    self.grab = Grab::Start { win: h, slot, folder: self.st.start_folder, pin, icon };
+                    self.drag_pin(n, x, y);
+                }
+            }
             Grab::Press { slot, place, x: px, y: py, drag, button, .. } => {
                 let far = (x - px).hypot(y - py);
                 if *button != Button::Left {
@@ -172,6 +191,7 @@ impl App {
                 self.place_caret(n, slot, f, x, true);
             }
             Grab::App(..) => self.drag_app(n, x),
+            Grab::Start { .. } => self.drag_pin(n, x, y),
             Grab::Island(i) => {
                 let i = *i;
                 self.drag_island(n, i, x);
@@ -338,7 +358,7 @@ impl App {
 
     fn press(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
-        if matches!(self.grab, Grab::Window) {
+        if matches!(self.grab, Grab::Window | Grab::Start { .. }) {
             // Any other button means "never mind".
             win::capture(None);
             return self.let_go();
@@ -393,7 +413,11 @@ impl App {
                     self.squeeze(n, slot, true);
                 }
                 self.feel(n, slot, place, Some((x, y)));
-                Grab::Press { win: h, slot, place, label: spot.label.clone(), button, x, y, drag: spot.drag.clone(), take: spot.take }
+                let pin = match &spot.act {
+                    Act::StartTile(tile) => Some(tile.clone()),
+                    _ => None,
+                };
+                Grab::Press { win: h, slot, place, label: spot.label.clone(), button, x, y, drag: spot.drag.clone(), pin, take: spot.take }
             }
         };
     }
@@ -423,7 +447,8 @@ impl App {
 
     fn release(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
-        if matches!(self.grab, Grab::Window) {
+        // A fast drag can arrive as a press and a release without an intervening move.
+        if matches!(self.grab, Grab::Window | Grab::Press { pin: Some(_), button: Button::Left, .. }) {
             self.moved(h, sx, sy);
         }
         let (x, y) = self.screens[n].desktop_point(sx, sy);
@@ -431,13 +456,16 @@ impl App {
         let grab = std::mem::replace(&mut self.grab, Grab::None);
         win::capture(None);
         match grab {
-            Grab::Press { win, slot, place, label, button: b, .. } if win == h && b == button => {
+            Grab::Press { win, slot, place, label, button: b, pin, .. } if win == h && b == button => {
                 self.squeeze(n, slot, false);
                 self.feel(n, slot, place, None);
                 let hit = self.screens[n].hit(&self.st, x, y);
                 let Some((spot, from)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
                 // The page may have changed in the meantime; then this is a different button.
                 if hit != Some((slot, Some(place))) || spot.label != label {
+                    return;
+                }
+                if pin.is_some() && !matches!(&spot.act, Act::StartTile(t) if Some(t) == pin.as_ref()) {
                     return;
                 }
                 let at = At { monitor, slot, from, x, y };
@@ -475,6 +503,17 @@ impl App {
             }
             Grab::Slide(s, ..) => self.slide_end(&s),
             Grab::App(id, _) => self.drop_app(n, &id),
+            Grab::Start { win, slot, folder, pin, .. } if win == h && button == Button::Left && folder == self.st.start_folder => {
+                let mut pins = self.st.start_pins();
+                let changed = match (folder, &pin, self.pin_target(n, slot, x, y)) {
+                    (_, _, Some(Act::StartTile(to))) => pins.drop_on(folder, &pin, to),
+                    (Some(f), Tile::App(id), Some(Act::BackToPins)) => pins.move_out(f, id),
+                    _ => false,
+                };
+                if changed {
+                    self.set(|c| c.bar.start_pins = Some(pins));
+                }
+            }
             Grab::Island(..) => {
                 self.shown.held = None;
                 self.dirty |= topic::VIEW;
@@ -501,6 +540,11 @@ impl App {
             Grab::App(id, win) => {
                 if let Some(n) = self.index(win) {
                     self.drop_app(n, &id);
+                }
+            }
+            Grab::Start { win, .. } => {
+                if let Some(n) = self.index(win) {
+                    self.point(n, None);
                 }
             }
             Grab::Island(..) => {
@@ -558,6 +602,30 @@ impl App {
         if let (Slide::Seek, Some(t)) = (s, &self.st.track) {
             let _ = self.to.media.send(smooth_platform::media::Cmd::Seek(t.position));
         }
+    }
+
+    /// Hit-test the scrolled grid on its actual surface (floating or grown from the bar).
+    fn pin_target(&self, n: usize, slot: Slot, x: f32, y: f32) -> Option<&Act> {
+        let screen = &self.screens[n];
+        let (hit, place) = screen.hit(&self.st, x, y)?;
+        if hit != slot || self.panel() != Some(&What::Start) || self.shown.menu.is_some() {
+            return None;
+        }
+        let act = &screen.spot(slot, place?)?.0.act;
+        matches!(act, Act::StartTile(_) | Act::BackToPins).then_some(act)
+    }
+
+    fn drag_pin(&mut self, n: usize, x: f32, y: f32) {
+        let Grab::Start { win, slot, icon, .. } = &self.grab else { return };
+        let screen = &self.screens[n];
+        if screen.input != *win {
+            return;
+        }
+        if let (Some(icon), Some(s)) = (icon, screen.surface(*slot)) {
+            icon.move_to(x - s.rect.x, y - s.rect.y, screen.scale);
+        }
+        let over = self.pin_target(n, *slot, x, y).is_some();
+        self.point(n, over.then_some((x, y)));
     }
 
     fn drag_app(&mut self, n: usize, x: f32) {
@@ -623,8 +691,12 @@ impl App {
             s.page.scroll(cx, &what, -delta as f32 / 120.0 * NOTCH)
         });
         self.hover = None;
-        self.point(n, Some((x, y)));
-        self.point_clip();
+        if matches!(self.grab, Grab::Start { .. }) {
+            self.drag_pin(n, x, y);
+        } else {
+            self.point(n, Some((x, y)));
+            self.point_clip();
+        }
     }
     /// Louder or quieter, and show how much.
     pub fn volume(&mut self, steps: i32) {
@@ -645,6 +717,7 @@ impl App {
     /// The field that has the caret when nothing else does.
     fn home_field(&self) -> Option<Field> {
         match self.panel()? {
+            What::Start if self.st.field == Some(Field::FolderName) => Some(Field::FolderName),
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
             _ => None,
@@ -788,6 +861,14 @@ impl App {
     fn key_down(&mut self, k: u16) {
         let k = VIRTUAL_KEY(k);
         self.key_used = false;
+        if matches!(self.grab, Grab::Start { .. }) {
+            self.key_used = true;
+            if k == VK_ESCAPE {
+                win::capture(None);
+                self.let_go();
+            }
+            return;
+        }
         if self.composing() {
             return;
         }
@@ -799,6 +880,8 @@ impl App {
         let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
         match k {
             VK_ESCAPE if menu => return self.close_menu(),
+            VK_ESCAPE if self.st.field == Some(Field::FolderName) => return self.show_folder(self.st.start_folder),
+            VK_ESCAPE if !searching && self.panel() == Some(&What::Start) && self.st.start_folder.is_some() => return self.show_folder(None),
             VK_ESCAPE => {
                 match self.st.field {
                     Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips) => {

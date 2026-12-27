@@ -99,6 +99,24 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "start" => What::Start,
+        "start-folders" | "start-folder" | "start-new-folder" => {
+            use smooth_core::start::Tile;
+            let mut pins = st.start_pins();
+            let id = pins.new_folder(tr("Apps"));
+            for app in &st.taskbar_pins[1..4] {
+                pins.drop_on(None, &Tile::App(app.clone()), &Tile::Folder(id));
+            }
+            st.cfg.bar.start_pins = Some(pins);
+            if name == "start-folder" {
+                st.start_folder = Some(id);
+            } else if name == "start-new-folder" {
+                let mut field = TextBox::new(tr("New folder"));
+                field.select_all();
+                st.field = Some(Field::FolderName);
+                st.drafts.insert(Field::FolderName, field);
+            }
+            What::Start
+        }
         "search" => {
             st.drafts.insert(Field::Search, TextBox::new("no"));
             st.field = Some(Field::Search);
