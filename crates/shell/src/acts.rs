@@ -131,11 +131,7 @@ impl App {
             Act::ShowDesktop => self.show_desktop(),
             Act::CloseWindow(h) => {
                 wins::close(h);
-                self.st.wins.retain(|x| x.hwnd != h);
-                self.st.switch.retain(|x| *x != h);
-                self.switch_all.retain(|x| *x != h);
-                self.st.selected = self.st.selected.min(self.st.switch.len().saturating_sub(1));
-                self.dirty |= topic::ALL;
+                self.closing(h);
                 self.after(Tick::Windows, 200);
             }
 

@@ -141,6 +141,23 @@ pub enum Drawn {
     Dot(Color),
     /// The mark of Start.
     Mark,
+    Tile(Tile),
+}
+/// A window in the switcher, without its picture.
+#[derive(Clone)]
+pub struct Tile {
+    pub icon: Option<Rc<Bitmap>>,
+    /// Name to take a letter from while there is no icon.
+    pub app: String,
+    pub title: String,
+    pub number: Option<usize>,
+    pub on: bool,
+    pub minimized: bool,
+}
+impl PartialEq for Tile {
+    fn eq(&self, o: &Self) -> bool {
+        self.icon.as_ref().map(Rc::as_ptr) == o.icon.as_ref().map(Rc::as_ptr) && (&self.app, &self.title, self.number, self.on, self.minimized) == (&o.app, &o.title, o.number, o.on, o.minimized)
+    }
 }
 impl PartialEq for Drawn {
     fn eq(&self, o: &Self) -> bool {
@@ -149,6 +166,7 @@ impl PartialEq for Drawn {
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
             (Drawn::Mark, Drawn::Mark) => true,
+            (Drawn::Tile(a), Drawn::Tile(b)) => a == b,
             _ => false,
         }
     }
@@ -405,6 +423,7 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
         Drawn::Letter(n) => letter(p, c, n, r),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
+        Drawn::Tile(t) => crate::views::switcher::tile(p, c, t, r),
         // Four drops around a point.
         Drawn::Mark => {
             for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {

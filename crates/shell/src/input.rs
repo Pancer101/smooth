@@ -1157,11 +1157,7 @@ impl App {
             VK_DELETE => {
                 if let Some(h) = self.st.switch.get(self.st.selected).copied() {
                     wins::close(h);
-                    self.st.wins.retain(|x| x.hwnd != h);
-                    self.st.switch.retain(|x| *x != h);
-                    self.switch_all.retain(|x| *x != h);
-                    self.st.selected = self.st.selected.min(self.st.switch.len().saturating_sub(1));
-                    self.dirty |= topic::ALL;
+                    self.closing(h);
                 }
                 return;
             }
@@ -1182,6 +1178,16 @@ impl App {
             }
         }
         self.filter_switcher();
+    }
+    /// A window that is being closed leaves no gap.
+    pub fn closing(&mut self, h: isize) {
+        self.st.wins.retain(|x| x.hwnd != h);
+        self.switch_all.retain(|x| *x != h);
+        if let Some(i) = self.st.switch.iter().position(|x| *x == h) {
+            self.st.switch.remove(i);
+            self.st.selected = chosen_without(self.st.selected, i, self.st.switch.len());
+        }
+        self.dirty |= topic::ALL;
     }
     /// One row up or down.
     fn go_switcher(&mut self, dy: f32) {
@@ -1311,6 +1317,11 @@ fn answer(open: Option<(&What, isize)>, key: &What, here: isize, any: bool) -> A
     }
 }
 
+/// What is chosen once number `gone` has left and `n` remain: the same as before, or what took its place.
+fn chosen_without(chosen: usize, gone: usize, n: usize) -> usize {
+    if gone < chosen { chosen - 1 } else { chosen }.min(n.saturating_sub(1))
+}
+
 fn pointer_moved(origin: &mut Option<(i32, i32)>, at: (i32, i32)) -> bool {
     match *origin {
         Some(start) if (at.0 - start.0).abs().max((at.1 - start.1).abs()) <= 4 => false,
@@ -1345,6 +1356,15 @@ mod tests {
         assert_eq!(answer(Some((&home, 1)), &start, 2, true), Answer::Move);
         assert_eq!(answer(Some((&start, 1)), &clips, 1, false), Answer::Open);
         assert_eq!(answer(Some((&clips, 1)), &clips, 2, false), Answer::Move);
+    }
+
+    #[test]
+    fn closing_in_the_switcher_keeps_the_choice() {
+        assert_eq!(chosen_without(2, 0, 3), 1, "one before it: still the same window");
+        assert_eq!(chosen_without(1, 3, 3), 1, "one after it");
+        assert_eq!(chosen_without(1, 1, 3), 1, "itself: the next one");
+        assert_eq!(chosen_without(3, 3, 3), 2, "itself, at the end: the one before");
+        assert_eq!(chosen_without(0, 0, 0), 0, "the only one");
     }
 
     #[test]

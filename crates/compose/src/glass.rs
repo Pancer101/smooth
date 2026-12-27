@@ -400,23 +400,36 @@ impl Glass {
 
 /// Run one number on a spring in the compositor, starting from where it is and how fast it moves.
 pub fn drive(c: &Compositor, props: &CompositionPropertySet, name: &HSTRING, a: &mut Animated, target: f32, spring: Option<Spring>, now: Instant) -> Result<()> {
+    if !run(c, props, name, a, target, spring, now)? {
+        props.InsertScalar(name, target)?;
+        put(props, name, target)?;
+    }
+    Ok(())
+}
+/// Whether there was any way to go.
+fn run(c: &Compositor, o: &impl Interface, name: &HSTRING, a: &mut Animated, target: f32, spring: Option<Spring>, now: Instant) -> Result<bool> {
     let from = a.value(now);
     let v = a.go(now, target, spring);
-    match spring {
-        Some(s) if !a.settled(now) => {
-            let x = c.CreateSpringScalarAnimation()?;
-            x.SetDampingRatio(s.zeta)?;
-            x.SetPeriod(span(s.period()))?;
-            x.SetInitialValue(&single(from)?)?;
-            x.SetInitialVelocity(v)?;
-            x.SetFinalValue(&single(target)?)?;
-            props.StartAnimation(name, &x)
-        }
-        _ => {
-            props.InsertScalar(name, target)?;
-            put(props, name, target)
+    let Some(s) = spring.filter(|_| !a.settled(now)) else { return Ok(false) };
+    let x = c.CreateSpringScalarAnimation()?;
+    x.SetDampingRatio(s.zeta)?;
+    x.SetPeriod(span(s.period()))?;
+    x.SetInitialValue(&single(from)?)?;
+    x.SetInitialVelocity(v)?;
+    x.SetFinalValue(&single(target)?)?;
+    o.cast::<CompositionObject>()?.StartAnimation(name, &x)?;
+    Ok(true)
+}
+/// Move a visual to a place from where it is, also when what it is in has just been put elsewhere.
+pub fn travel(v: &impl Interface, at: &mut [Animated; 2], to: (f32, f32), spring: Option<Spring>, now: Instant) -> Result<()> {
+    let v: Visual = v.cast()?;
+    let c = v.Compositor()?;
+    for (a, (name, to)) in at.iter_mut().zip([(h!("Offset.X"), to.0), (h!("Offset.Y"), to.1)]) {
+        if !run(&c, &v, name, a, to, spring, now)? {
+            put(&v, name, to)?;
         }
     }
+    Ok(())
 }
 
 pub fn fade(v: &impl Interface, from: Option<f32>, to: f32, time: Duration, delay: Duration) -> Result<()> {

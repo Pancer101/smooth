@@ -3,14 +3,15 @@
 use crate::state::{Field, State, What};
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
 use crate::views;
-use smooth_compose::glass::{fade, go, scale, zoom};
+use smooth_compose::glass::{fade, go, scale, travel, zoom};
 use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
 use smooth_compose::play;
+use smooth_compose::thumbs::LEAVE;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
 use smooth_core::config::Edge;
 use smooth_core::{rect, Rect};
-use smooth_motion::{Motion, Spring};
+use smooth_motion::{Animated, Motion, Spring};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -220,6 +221,8 @@ struct Live {
     sprite: Sprite,
     pic: Option<(ContainerVisual, Layer)>,
     dot: Option<Frame>,
+    /// Only for tiles: where it is on the page, which may be put elsewhere while it moves.
+    seat: Option<[Animated; 2]>,
 }
 
 /// What can happen to a picture.
@@ -305,13 +308,28 @@ impl Page {
     fn paint(&mut self, cx: &Cx, glass: &Glass, w: &What, at: Rect, swap: bool) -> Result<()> {
         let k = cx.scale;
         let p = px(at, k);
+        let mut shift = (0.0, 0.0);
         if (p.w, p.h) != (self.size.w, self.size.h) {
+            let ring = if self.sprites.values().any(|l| l.seat.is_some()) {
+                // The page starts at another point of the screen now; what is on it should not jump.
+                let (ax, ay) = glass.anchor();
+                shift = ((p.w - self.size.w) * ax, (p.h - self.size.h) * ay);
+                self.ring.as_ref().and_then(|f| f.at()).map(|r| r.offset(shift.0, shift.1))
+            } else {
+                None
+            };
             self.size = p;
             glass.pin(&self.root, p.w, p.h)?;
             glass.pin(&self.above, p.w, p.h)?;
             // These are as large as the page.
             for f in [self.hover.take(), self.ring.take(), self.focus.take()].into_iter().flatten() {
                 self.drop_part(&f.visual);
+            }
+            if let Some(at) = ring {
+                let f = Frame::new(cx.gfx, (p.w, p.h), (2.0 * k).round(), cx.st.pal.accent)?;
+                f.go(at, 16.0 * k, None, Duration::ZERO)?;
+                self.root.Children()?.InsertAtTop(&f.visual)?;
+                self.ring = Some(f);
             }
         }
         let mut out = Out::default();
@@ -322,7 +340,7 @@ impl Page {
         })?;
         self.out = out;
         self.parts(cx)?;
-        self.sprites(cx)?;
+        self.sprites(cx, shift)?;
         match self.out.body {
             Some((area, total)) => {
                 if swap || self.body.as_ref().is_none_or(|b| b.area != area || b.total != total) {
@@ -444,8 +462,9 @@ impl Page {
     }
 
     /// Match the sprites on screen with the ones the view declared: move, change, add, remove.
-    fn sprites(&mut self, cx: &Cx) -> Result<()> {
-        let k = cx.scale;
+    /// `shift`: how far the page has just been put to the left and up.
+    fn sprites(&mut self, cx: &Cx, shift: (f32, f32)) -> Result<()> {
+        let (k, now) = (cx.scale, Instant::now());
         let kids = self.above.Children()?;
         let list = std::mem::take(&mut self.out.sprites);
         let first = self.sprites.is_empty();
@@ -454,7 +473,7 @@ impl Page {
             let r = px(s.r, k);
             let was = old.remove(&s.key);
             let fresh = was.is_none();
-            let mut live = was.unwrap_or(Live { sprite: s.clone(), pic: None, dot: None });
+            let mut live = was.unwrap_or(Live { sprite: s.clone(), pic: None, dot: None, seat: None });
             let q = r.h / 2.0;
             match &s.draw {
                 Drawn::Dot(col) => {
@@ -489,9 +508,10 @@ impl Page {
                         l.visual.SetSize(Vector2 { X: r.w, Y: r.h })?;
                         holder.SetSize(Vector2 { X: r.w, Y: r.h })?;
                     }
-                    if fresh {
+                    let tile = matches!(s.draw, Drawn::Tile(_));
+                    if fresh || tile && changed {
                         // It stands on the edge of the screen; the mark turns around its middle.
-                        let ground = if s.draw == Drawn::Mark { r.h / 2.0 } else { self.ground(cx, r.h) };
+                        let ground = if tile || s.draw == Drawn::Mark { r.h / 2.0 } else { self.ground(cx, r.h) };
                         l.visual.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: ground, Z: 0.0 })?;
                     }
                     if fresh && s.magnify {
@@ -500,12 +520,20 @@ impl Page {
                             cx.lens.attach(&holder.cast()?, 92.0 * k, GROWTH)?;
                         }
                     }
-                    if self.held.as_deref() != Some(&s.key) {
+                    if let Some(at) = &mut live.seat {
+                        at[0].shift(shift.0);
+                        at[1].shift(shift.1);
+                        travel(holder, at, (r.x, r.y), cx.motion.follow(), now)?;
+                    } else if self.held.as_deref() != Some(&s.key) {
                         glide(holder, r.x, r.y, cx.motion.follow().filter(|_| !fresh))?;
                     }
+                    if fresh && tile {
+                        live.seat = Some([Animated::new(r.x), Animated::new(r.y)]);
+                    }
                     if fresh && !first {
+                        let (from, on) = if tile { (LEAVE, cx.motion.follow()) } else { (0.35, cx.motion.bounce()) };
                         fade(holder, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
-                        scale(&l.visual, Some(0.35), 1.0, cx.motion.bounce(), Duration::ZERO)?;
+                        scale(&l.visual, Some(from), 1.0, on, Duration::ZERO)?;
                     }
                 }
             }
@@ -513,10 +541,15 @@ impl Page {
             self.sprites.insert(s.key.clone(), live);
         }
         let out = cx.motion.popover();
-        for (_, l) in old {
+        for (_, mut l) in old {
+            if let (Some(at), Some((holder, _))) = (&mut l.seat, &l.pic) {
+                let to = (at[0].value(now) + shift.0, at[1].value(now) + shift.1);
+                travel(holder, at, to, None, now)?;
+            }
+            let small = l.seat.is_none();
             let v: Visual = match (&l.pic, &l.dot) {
                 (Some((holder, l)), _) => {
-                    zoom(&l.visual, None, 0.4, out)?;
+                    zoom(&l.visual, None, if small { 0.4 } else { LEAVE }, out)?;
                     holder.cast()?
                 }
                 (_, Some(d)) => d.visual.cast()?,
