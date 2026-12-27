@@ -157,6 +157,12 @@ impl Machine {
                 self.down[VK_RWIN.0 as usize] = false;
             }
         }
+        // The same, and Win is the first key afterwards: it is being pressed anew. Only where Windows knew of the last press.
+        if win && self.win && !self.hidden && self.win_async && !h.win && now.wrapping_sub(self.win_at) >= 1000 {
+            (self.win, self.win_async, self.used) = (false, false, false);
+            self.down[VK_LWIN.0 as usize] = false;
+            self.down[VK_RWIN.0 as usize] = false;
+        }
         self.alt &= h.alt;
         self.shift &= h.shift;
         if !h.ctrl {
@@ -610,6 +616,16 @@ mod tests {
         run(&mut m, &ALL, &[(LWIN, true), (0x4C, true)]);
         m.agree(0x41, Held { win: false, alt: false, shift: false, ctrl: false }, 100);
         assert_eq!(m.step(0x41, true, &ALL, 100, false), Verdict::default(), "just the letter a");
+        // The next key is Win again: it is on its own this time.
+        let held = |win| Held { win, alt: false, shift: false, ctrl: false };
+        let mut m = Machine::default();
+        m.step(LWIN, true, &ALL, 0, false);
+        m.agree(0x4C, held(true), 100);
+        m.step(0x4C, true, &ALL, 100, false);
+        m.agree(LWIN, held(false), 9000);
+        m.step(LWIN, true, &ALL, 9000, false);
+        m.agree(LWIN, held(true), 9100);
+        assert_eq!(m.step(LWIN, false, &ALL, 9100, false), Verdict { swallow: false, mask: true, key: Some(Key::Win) });
     }
     #[test]
     fn deferred_win_and_injected_replay_for_win_space() {
