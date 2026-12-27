@@ -4,7 +4,7 @@ use crate::icons::FACE;
 use crate::jobs::{self, Link, Loader, Msg, StatsAsk};
 use crate::overlay::{in_the_middle, Overlay, Panel, Scene, Shown, Side, Slot};
 use crate::state::*;
-use crate::surface::{Place, Poke, LEAP};
+use crate::surface::{Place, Poke, LEAP, STEP};
 use crate::update::Answer;
 use crate::views::topic;
 use crate::win::{self, Call, Ev};
@@ -42,12 +42,21 @@ pub enum Tick {
     /// Something the pill shows has run out.
     Pill,
     Windows,
+    Transition,
+    Zoom,
+    Opening,
+    Closing,
+    NativeMinimise,
     /// Is anything covering a screen?
     Look,
     Cover,
     Tip,
     /// A shortcut has rested over another shortcut.
     StartGroup,
+    /// Retire the insertion preview if a drive is slow to answer.
+    PinGap,
+    Explorer,
+    ExplorerRetry,
     /// The pointer left a preview.
     Unhover,
     /// Nothing has come of what was started.
@@ -61,6 +70,7 @@ pub enum Tick {
     Reveal,
     /// Is the window on the pointer still wanted there?
     Haul,
+    DragPin,
     /// Icons of what is being started hop again.
     Hop,
     Switcher,
@@ -168,6 +178,13 @@ pub struct App {
     timers: Vec<(Tick, Instant)>,
     pub unsaved: Unsaved,
     lister: wins::Lister,
+    pub explorers: crate::folders::Explorers,
+    pub transition: Option<crate::transition::Transition>,
+    pub closing: Option<crate::transition::Closing>,
+    pub zoom: Option<crate::transition::ZoomMotion>,
+    pub opening: Option<crate::transition::Opening>,
+    pub minimized_frames: HashMap<isize, (u32, wins::WindowFrame)>,
+    pub native_minimise: Option<crate::transition::NativeMinimise>,
     walls: HashMap<isize, Rc<Bitmap>>,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
@@ -204,7 +221,7 @@ pub struct App {
     /// The screen where the pointer called the bar back.
     pub revealed: Option<isize>,
     pub game: bool,
-    visible: bool,
+    pub visible: bool,
     /// The player whose sound moves the bars.
     listening: Option<String>,
     used: (String, i64),
@@ -291,6 +308,13 @@ impl App {
             timers: vec![],
             unsaved: Unsaved::default(),
             lister: wins::Lister::default(),
+            explorers: Default::default(),
+            transition: None,
+            closing: None,
+            zoom: None,
+            opening: None,
+            minimized_frames: HashMap::new(),
+            native_minimise: None,
             walls: HashMap::new(),
             used_up: HashMap::new(),
             agents_at: None,
@@ -596,6 +620,12 @@ impl App {
             Tick::Paste => self.go_on_pasting(),
             Tick::Land => self.land(),
             Tick::Level => self.level(),
+            Tick::Transition => self.advance_transition(),
+            Tick::Closing => self.advance_close(),
+            Tick::Zoom => self.advance_zoom(),
+            Tick::Opening => self.advance_opening(),
+            Tick::NativeMinimise => self.after_native_minimise(),
+            Tick::Explorer | Tick::ExplorerRetry => self.resolve_explorers(),
             Tick::Windows => {
                 self.windows();
                 self.look_around();
@@ -609,12 +639,14 @@ impl App {
                 }
             }
             Tick::Haul => self.haul(),
+            Tick::DragPin => self.track_pin_drag(),
             Tick::Look => {
                 self.look_around();
                 self.after(Tick::Look, 2000);
             }
             Tick::Cover => taskbar::cover_again(),
             Tick::Tip => self.show_tip(),
+            Tick::PinGap => self.clear_pin_gap(),
             Tick::Unhover => {
                 if self.soft {
                     self.close(false);
@@ -786,6 +818,10 @@ impl App {
             Ev::Visible(on) => {
                 self.screen_time();
                 self.visible = on;
+                if !on {
+                    self.stop_close();
+                    self.stop_transition();
+                }
                 self.dirty |= topic::CLOCK;
             }
             Ev::Power => {
@@ -815,8 +851,8 @@ impl App {
             }
             Ev::Call(Call::Quit) => self.quit(),
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
-            Ev::Drop(h, files, text) => self.dropped(h, files, text),
-            Ev::Drag(h, at) => self.dragged(h, at),
+            Ev::Drop(h, pt, files, text) => self.dropped(h, pt, files, text),
+            Ev::Drag(h, at, paths) => self.dragged(h, at, paths),
             Ev::Ask(h, n, a) => self.asked(h, n, a),
             e => self.input(e),
         }
@@ -841,7 +877,7 @@ impl App {
             self.activated();
             for s in &self.screens {
                 // A tray app's own popup must be free to appear over Quick settings.
-                if !self.tray_menu.as_ref().is_some_and(|menu| menu.input == s.input) {
+                if self.tray_menu.as_ref().is_none_or(|menu| menu.input != s.input) {
                     s.raise();
                 }
             }
@@ -892,7 +928,18 @@ impl App {
             let on = *left > 0 && self.open_windows(id) <= *had;
             if on {
                 *left -= 1;
-                self.poke(id, Poke::Hop(LEAP));
+                // A distinct launch impulse, then quieter beats for slow apps.
+                let height = if *had > 0 {
+                    STEP
+                } else {
+                    match *left {
+                        7 => 12.0,
+                        6 => 8.0,
+                        5 => 6.0,
+                        _ => 4.5,
+                    }
+                };
+                self.poke(id, Poke::Hop(height));
             }
             on
         });
@@ -904,7 +951,12 @@ impl App {
     }
     /// Another window came to the front.
     fn activated(&mut self) {
-        let h = wins::root_owner(wins::foreground());
+        wins::reconcile_foreground();
+        let front = wins::foreground();
+        if self.zoom.as_ref().is_some_and(|z| z.change.window != front) {
+            self.stop_zoom();
+        }
+        let h = wins::root_owner(front);
         if self.screens.iter().any(|s| s.input == h) || h == 0 {
             return;
         }
@@ -914,7 +966,8 @@ impl App {
             self.st.attention.remove(&h);
             self.dirty |= topic::APPS;
         }
-        self.used.0 = self.st.owner.get(&h).cloned().unwrap_or_default();
+        // Screen-time history counts the application, not private folder paths.
+        self.used.0 = self.st.owner.get(&h).map(|id| if smooth_core::folders::folder(id) { smooth_core::tasks::EXPLORER.to_string() } else { id.clone() }).unwrap_or_default();
     }
 
     pub fn message(&mut self, m: Msg) {
@@ -984,8 +1037,38 @@ impl App {
             }
             Msg::Notes(e) => self.notes(e),
             Msg::Tray(e) => self.tray(e),
+            Msg::Explorer(serial, found) => self.explorer_ready(serial, found),
+            Msg::Windows(wins::Change::Directory) => self.refresh_explorers(),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
+            Msg::Windows(wins::Change::Appeared(h, at)) => self.begin_opening(h, at),
+            Msg::Windows(wins::Change::ClosePress(h)) => self.prepare_close(h, true),
+            Msg::Windows(wins::Change::CloseRelease(h)) => self.release_close(h),
+            Msg::Windows(wins::Change::Caption(h, down)) => self.caption_minimise(h, down),
+            Msg::Windows(wins::Change::Visibility(h, minimise)) => {
+                self.native_dock_feedback(h, minimise);
+                self.after(Tick::Windows, 40);
+            }
+            Msg::Windows(wins::Change::DragStart(h)) => {
+                if self.opening.as_ref().is_some_and(|m| m.hwnd == h) {
+                    self.stop_opening();
+                }
+                if self.zoom.as_ref().is_some_and(|z| z.change.window == h) {
+                    self.stop_zoom();
+                }
+            }
+            Msg::Windows(wins::Change::Zoom(change)) => {
+                self.begin_zoom(change);
+                if wins::FOLLOW.load(Relaxed) {
+                    self.after(Tick::Look, 60);
+                }
+            }
             Msg::Windows(wins::Change::Foreground) => {
+                if self.explorers.tracks(wins::foreground()) {
+                    self.refresh_explorers();
+                }
+                if self.zoom.as_ref().is_some_and(|z| z.change.window != wins::foreground()) {
+                    self.stop_zoom();
+                }
                 self.tray_foreground(false);
                 if self.game {
                     self.after(Tick::Windows, 40);
@@ -1088,6 +1171,8 @@ impl App {
                 st.recent = v;
                 self.dirty |= topic::SEARCH;
             }
+            Msg::FilePins(before, files) => self.pin_files(before, files),
+            Msg::Folder(request, contents) => self.folder_ready(request, contents),
             Msg::Files(q, v) => {
                 if st.draft(Field::Search).trim() == q {
                     st.results.retain(|h| !matches!(h.icon, IconRef::File(_)));
@@ -1203,6 +1288,16 @@ impl App {
             reduced: !sys.animations,
         };
         self.st.pal = Palette::new(dark, accent, cfg.look.tint);
+        let animate = cfg.look.animate_windows(self.motion.reduced);
+        let closing = cfg.look.animate_close(self.motion.reduced);
+        wins::CLOSING.store(closing, Relaxed);
+        if !closing {
+            self.stop_close();
+        }
+        wins::CAPTIONS.store(animate, Relaxed);
+        if !animate {
+            self.stop_transition();
+        }
     }
     /// Without transparency in Windows there is nothing to blur.
     fn solid(&self) -> bool {
@@ -1279,6 +1374,10 @@ impl App {
         self.start_over();
     }
     pub fn start_over(&mut self) {
+        self.stop_close();
+        self.stop_transition();
+        self.minimized_frames.clear();
+        self.native_minimise = None;
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
         self.grab = crate::input::Grab::None;
         self.st.pin_drag = None;
@@ -1327,7 +1426,7 @@ impl App {
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
         keys::NOTES.store(on && self.st.cfg.home.notifications, Relaxed);
-        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips) {
+        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips || wins::CLOSING.load(Relaxed) || wins::CAPTIONS.load(Relaxed)) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -1403,10 +1502,17 @@ impl App {
     /// Read the list of windows and match them with apps.
     pub fn windows(&mut self) {
         let list = self.lister.list();
+        wins::track_compact_frames(&list);
+        self.track_explorers(&list);
+        self.minimized_frames.retain(|h, _| list.iter().any(|w| w.hwnd == *h && w.minimized));
         let st = &mut self.st;
         let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
         let mut owner = HashMap::new();
         for w in &list {
+            if let Some(pin) = self.explorers.pin(w.hwnd) {
+                owner.insert(w.hwnd, pin.to_owned());
+                continue;
+            }
             let own = smooth_core::tasks::own_shortcut(&w.aumid, &st.shortcuts, &apps).map(str::to_string);
             let app = || smooth_core::tasks::match_app(&w.aumid, &w.exe, &apps).map(|i| st.apps[i].id.clone());
             let id = own.or_else(app).unwrap_or_else(|| {
@@ -1429,7 +1535,7 @@ impl App {
         }
         let tasks = smooth_core::tasks::arrange(&mut st.order, &pins, &pairs, &st.cfg.bar.hidden_apps);
         for id in owner.values() {
-            if id.contains(":\\") && !st.apps.iter().any(|a| a.id == *id) && !st.names.contains_key(id) {
+            if !smooth_core::folders::folder(id) && id.contains(":\\") && !st.apps.iter().any(|a| a.id == *id) && !st.names.contains_key(id) {
                 st.names.insert(id.clone(), util::file_stem(id));
                 jobs::describe(&self.link, id.clone());
             }
@@ -1649,7 +1755,7 @@ impl App {
             What::Widget(i) => *i,
             What::Weather | What::Quick(_) => Island::Status,
             What::Start if self.st.cfg.bar.floating_panels => Island::Apps,
-            What::Windows(_) => Island::Apps,
+            What::Windows(_) | What::Folder(..) => Island::Apps,
             _ => Island::Pill,
         };
         let from = from.or_else(|| {
@@ -1777,6 +1883,9 @@ impl App {
         let Some(p) = self.shown.panel.take() else { return };
         if p.what == What::Switcher {
             self.clear_switch();
+        }
+        if matches!(p.what, What::Folder(..)) {
+            self.st.folder = Default::default();
         }
         self.commit_field();
         self.set_field(None);
@@ -2139,7 +2248,20 @@ impl App {
         }
         self.unsaved.config = true;
         self.after(Tick::Save, 400);
-        if was.look != now.look || was.general.language != now.general.language {
+        if was.look.close != now.look.close {
+            self.stop_close();
+        }
+        if was.look.windows != now.look.windows {
+            self.stop_transition();
+        }
+        let mut previous_look = was.look.clone();
+        previous_look.shadow = now.look.shadow;
+        if was.look.shadow != now.look.shadow {
+            for screen in &mut self.screens {
+                screen.shadow_changed(&self.st);
+            }
+        }
+        if previous_look != now.look || was.general.language != now.general.language {
             if was.look.font != now.look.font {
                 self.gfx.shared.set_family(&now.look.font);
             }
@@ -2161,7 +2283,7 @@ impl App {
             let g = &c.general;
             (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.home.notifications, c.bar.reserve_space, c.bar.hide)
         };
-        if g(&was) != g(&now) {
+        if g(&was) != g(&now) || was.look.close != now.look.close || was.look.independent_windows != now.look.independent_windows {
             self.take_over();
             self.look_around();
         }
@@ -2240,6 +2362,7 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
+        self.stop_transition();
         self.screen_time();
         self.save();
         audio::stop_listening();
@@ -2269,6 +2392,9 @@ impl App {
 fn step_aside_game(enabled: bool, was_game: bool, covered: bool, front_is_game: bool, front_is_shell_overlay: bool) -> bool {
     enabled && (covered && front_is_game || was_game && front_is_shell_overlay)
 }
+
+#[cfg(test)]
+mod folder_tests;
 
 /// Start the interface and stay in it until the end.
 pub fn start(run: Run) -> Result<()> {
