@@ -52,7 +52,8 @@ its file is, or uninstalls it.
 In *Pinned*, drag a shortcut between two others. They slide aside to make room.
 To create a folder, hold a shortcut over another until the folder appears, then release.
 Drop more shortcuts onto the folder to add them. Open it and click its name to rename it.
-Drag a shortcut out onto Start to move it back. Click outside the folder or press Esc to close it.
+Press Enter or click away to save the name, or press Esc to cancel the edit.
+Drag a shortcut out onto Start to move it back. Click outside the folder to close it.
 Right-click a folder and choose *Ungroup* to put all its apps back in *Pinned*.
 
 **Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete to close.

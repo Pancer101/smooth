@@ -87,8 +87,6 @@ impl App {
             }
             Act::StartTile(Tile::App(id)) => self.launch(id, false),
             Act::StartTile(Tile::Folder(id)) => self.show_folder(Some(id)),
-            Act::BackToPins => self.show_folder(None),
-            Act::CancelRename => self.show_folder(self.st.start_folder),
             Act::EditFolder(id) => {
                 self.show_folder(Some(id));
                 let Some(f) = self.st.start_folder() else { return };
@@ -565,19 +563,7 @@ impl App {
         };
         match f {
             Field::Search | Field::Filter | Field::Clips => {}
-            Field::FolderName => {
-                if text.is_empty() {
-                    return;
-                }
-                if let Some(id) = self.st.start_folder {
-                    self.set(|c| {
-                        if let Some(pins) = &mut c.bar.start_pins {
-                            pins.rename(id, &text);
-                        }
-                    });
-                    self.show_folder(Some(id));
-                }
-            }
+            Field::FolderName => self.set_field(None),
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.
@@ -660,6 +646,15 @@ impl App {
         let Some(f) = self.st.field else { return };
         let t = self.st.draft(f).trim().to_string();
         match f {
+            Field::FolderName => {
+                if let Some(id) = self.st.start_folder().filter(|folder| !t.is_empty() && folder.name != t).map(|folder| folder.id) {
+                    self.set(|c| {
+                        if let Some(pins) = &mut c.bar.start_pins {
+                            pins.rename(id, &t);
+                        }
+                    });
+                }
+            }
             Field::Name => self.set(|c| c.general.name = t),
             Field::Font => self.set(|c| c.look.font = t),
             Field::Github => {

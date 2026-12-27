@@ -1775,12 +1775,12 @@ impl App {
         self.close_menu();
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
-        self.st.start_folder = None;
         if p.what == What::Switcher {
             self.clear_switch();
         }
         self.commit_field();
         self.set_field(None);
+        self.st.start_folder = None;
         self.forget_password();
         if matches!(p.what, What::Welcome(_)) && !self.st.cfg.general.welcomed {
             self.set(|c| c.general.welcomed = true);

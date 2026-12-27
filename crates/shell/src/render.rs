@@ -462,7 +462,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
             p.inner(rect(r.x, r.y, r.w, h), |p| {
                 let mut ui = Ui::new(p, st, ctx);
                 views::body(&mut ui, w);
-                if let Some(d) = st.pin_drag.as_ref().filter(|d| d.folder.is_some() == (*w == What::StartFolder)) {
+                if let Some(d) = st.pin_drag.as_ref().filter(|d| d.folder.is_some() == matches!(w, What::StartFolder(_))) {
                     for (i, tile) in d.tiles.iter().enumerate() {
                         if i != d.from {
                             if let Some(&r) = ui.out.pin_cells.get(d.position(i)) {
@@ -514,13 +514,14 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
                 glass(p, st, r, views::radius(x, r.h));
                 view(p, st, ctx, x, r);
-                if *x == What::Start && st.start_folder().is_some() {
+                if let Some(f) = st.start_folder().filter(|_| *x == What::Start) {
+                    let sheet = What::StartFolder(f.id);
                     let (w, h) = views::start::folder_size(st, ctx);
                     let folder = r.center(w, h);
-                    let radius = views::radius(&What::StartFolder, h);
+                    let radius = views::radius(&sheet, h);
                     p.fill(folder, radius, st.pal.tint.0.alpha(1.0));
                     glass(p, st, folder, radius);
-                    view(p, st, ctx, &What::StartFolder, folder);
+                    view(p, st, ctx, &sheet, folder);
                 }
             }
         }

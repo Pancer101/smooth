@@ -56,6 +56,10 @@ blur between backdrop and tint that takes care of those (`Glass::over`).
 interrupted, the model supplies the position and the velocity at that moment and the next spring starts from there. This avoids asking
 the compositor, whose answer would be a frame old.
 
+A folder in Start has its own sheet. It grows from the icon's position in the scrolled grid with the panel spring and
+returns to it with the retreat spring. The sheet stops taking clicks as soon as it starts to close. Reopening the same
+folder during that movement reuses the sheet and reverses the springs and fades.
+
 Measured, because the documentation says otherwise: what the Windows spring animation calls `Period` is `1/ω`, not the time of one
 oscillation.
 

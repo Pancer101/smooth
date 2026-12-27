@@ -124,22 +124,15 @@ pub fn folder_size(st: &State, ctx: Ctx) -> (f32, f32) {
 pub fn folder(ui: &mut Ui) {
     let Some(f) = ui.st.start_folder() else { return };
     let mut a = ui.p.area().inset(PAD, PAD);
-    let mut header = a.cut_top(38.0);
+    let header = a.cut_top(38.0);
     if ui.st.field == Some(Field::FolderName) {
-        let cancel = header.cut_right(38.0);
-        let save = header.cut_right(42.0).center(36.0, 36.0);
-        ui.field(header, Field::FolderName, tr("Folder name"), Some(g::FOLDER), 15.0);
-        ui.icon_button(save, g::CHECK, tr("Save"), Act::Submit(Field::FolderName)).tip = Some(tr("Save").into());
-        ui.icon_button(cancel, g::CLOSE, tr("Cancel"), Act::CancelRename).tip = Some(tr("Cancel").into());
+        ui.field(header.inset(24.0, 0.0), Field::FolderName, tr("Folder name"), None, 16.0);
     } else {
-        let close = header.cut_right(38.0);
-        let s = ui.spot(header, &f.name, 12.0, Act::EditFolder(f.id));
+        let width = (ui.p.measure(&f.name, 16.0, 600) + 32.0).clamp(72.0, header.w);
+        let title = header.center(width, header.h);
+        let s = ui.spot(title, &f.name, 12.0, Act::EditFolder(f.id));
         s.tip = Some(tr("Rename").into());
-        header.cut_left(10.0);
-        let width = (ui.p.measure(&f.name, 16.0, 600) + 4.0).min(header.w - 34.0);
-        ui.text(&f.name, header.cut_left(width), 16.0, 600, ui.c.text);
-        ui.p.icon(g::EDIT, header.cut_left(30.0), 13.0, ui.c.dim);
-        ui.icon_button(close, g::CLOSE, tr("Close"), Act::BackToPins).tip = Some(tr("Close").into());
+        ui.center(&f.name, title.inset(8.0, 0.0), 16.0, 600, ui.c.text);
     }
     a.cut_top(6.0);
     ui.out.body = Some((a, TILE * f.apps.len().div_ceil(FOLDER_COLS).max(1) as f32));
@@ -155,8 +148,9 @@ pub fn folder_body(ui: &mut Ui) {
     grid(ui, &mut a, Some(f.id), FOLDER_COLS);
 }
 
-fn tile_icon(r: Rect) -> Rect {
-    rect(r.cx() - 20.0, r.y + 15.0, 40.0, 40.0)
+/// The icon inside the shortcut's clickable area, also the origin of a folder opening.
+pub fn tile_icon(spot: Rect) -> Rect {
+    rect(spot.cx() - 20.0, spot.y + 12.0, 40.0, 40.0)
 }
 
 fn tile_name(ui: &Ui, r: Rect, name: &str) {
@@ -166,7 +160,7 @@ fn tile_name(ui: &Ui, r: Rect, name: &str) {
 /// Draw both the static tiles and their individual layers during a drag.
 pub fn paint_tile(ui: &Ui, r: Rect, tile: &Tile, group: Option<&str>) {
     let q = r.inset(4.0, 3.0);
-    let icon = tile_icon(r);
+    let icon = tile_icon(q);
     let pins = ui.st.cfg.bar.start_pins.as_ref();
     match (tile, group) {
         (Tile::App(id), None) => {
@@ -255,8 +249,9 @@ pub fn body(ui: &mut Ui) {
     }
     for row in listed(st).chunks(COLS) {
         for (app, r) in row.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
-            ui.spot(r.inset(4.0, 3.0), &app.name, 16.0, Act::Launch(app.id.clone())).alt = Act::Open(What::Menu(Menu::StartApp(app.id.clone())));
-            app_icon(ui, tile_icon(r), &app.id);
+            let q = r.inset(4.0, 3.0);
+            ui.spot(q, &app.name, 16.0, Act::Launch(app.id.clone())).alt = Act::Open(What::Menu(Menu::StartApp(app.id.clone())));
+            app_icon(ui, tile_icon(q), &app.id);
             tile_name(ui, r, &app.name);
         }
     }

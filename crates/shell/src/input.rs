@@ -398,6 +398,9 @@ impl App {
             return;
         };
         let place = place.unwrap();
+        if self.st.field == Some(Field::FolderName) && !matches!(spot.act, Act::Field(Field::FolderName)) {
+            self.set_field(None);
+        }
         // A tray right-click hands focus over on release, after the click is confirmed.
         if button != Button::Right || !matches!(spot.alt, Act::TrayMenu(_)) {
             self.resume_tray_input(h);
@@ -522,12 +525,8 @@ impl App {
                 self.dirty |= topic::SEARCH;
                 if let Some(d) = self.st.pin_drag.take().filter(|d| win == h && button == Button::Left && d.folder == self.st.start_folder && self.panel() == Some(&What::Start)) {
                     let mut pins = self.st.start_pins();
-                    let out = d.target == Target::Out;
                     if d.finish(&mut pins, tr("New folder")) {
                         self.set(|c| c.bar.start_pins = Some(pins));
-                        if out {
-                            self.show_folder(None);
-                        }
                     }
                 }
             }
@@ -755,7 +754,6 @@ impl App {
     /// The field that has the caret when nothing else does.
     fn home_field(&self) -> Option<Field> {
         match self.panel()? {
-            What::Start if self.st.field == Some(Field::FolderName) => Some(Field::FolderName),
             What::Start if self.st.start_folder.is_some() => None,
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
@@ -919,8 +917,13 @@ impl App {
         let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
         match k {
             VK_ESCAPE if menu => return self.close_menu(),
-            VK_ESCAPE if self.st.field == Some(Field::FolderName) => return self.show_folder(self.st.start_folder),
-            VK_ESCAPE if !searching && self.panel() == Some(&What::Start) && self.st.start_folder.is_some() => return self.show_folder(None),
+            VK_ESCAPE if self.st.start_folder.is_some() => {
+                if self.st.field == Some(Field::FolderName) {
+                    self.st.drafts.remove(&Field::FolderName);
+                    self.set_field(None);
+                }
+                return;
+            }
             VK_ESCAPE => {
                 match self.st.field {
                     Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips) => {

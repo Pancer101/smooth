@@ -1,6 +1,6 @@
 //! A piece of glass together with what is in it. Painting happens only here; everything that
 //! moves is handed to the compositor.
-use crate::state::{Field, State, What};
+use crate::state::{Act, Field, State, What};
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
@@ -194,7 +194,7 @@ impl Body {
     fn moving_pins(&mut self, cx: &Cx, w: &What) -> Result<()> {
         let kids = self.scroller.Children()?;
         let mut old = std::mem::take(&mut self.pins);
-        if let Some(d) = cx.st.pin_drag.as_ref().filter(|d| d.folder.is_some() == (*w == What::StartFolder)) {
+        if let Some(d) = cx.st.pin_drag.as_ref().filter(|d| d.folder.is_some() == matches!(w, What::StartFolder(_))) {
             for (i, tile) in d.tiles.iter().enumerate() {
                 if i == d.from {
                     continue;
@@ -849,6 +849,18 @@ impl Page {
         }
     }
 
+    /// Let the glass start opening before revealing its contents.
+    fn enter(&self, motion: Motion, (ax, ay): (f32, f32)) -> Result<()> {
+        let into = motion.content_in();
+        if !into.is_zero() {
+            for v in [&self.root, &self.above] {
+                fade(v, Some(0.0), 1.0, into, motion.content_out() / 2)?;
+                v.SetCenterPoint(Vector3 { X: self.size.w * ax, Y: self.size.h * ay, Z: 0.0 })?;
+                zoom(v, Some(0.95), 1.0, into * 3)?;
+            }
+        }
+        Ok(())
+    }
     fn leave(&self, time: Duration) -> Result<()> {
         fade(&self.root, None, 0.0, time, Duration::ZERO)?;
         fade(&self.above, None, 0.0, time, Duration::ZERO)
@@ -885,7 +897,7 @@ impl Surface {
     /// `anchor`: the point that stays while the glass grows.
     pub fn new(cx: &Cx, style: &GlassStyle, overlay: (f32, f32), what: &What, r: Rect, anchor: (f32, f32)) -> Result<Surface> {
         let glass = Glass::new(cx.gfx, overlay)?;
-        if matches!(what, What::Menu(_) | What::StartFolder) {
+        if matches!(what, What::Menu(_) | What::StartFolder(_)) {
             glass.over()?;
         }
         glass.style(style, &cx.st.pal)?;
@@ -897,6 +909,37 @@ impl Surface {
     }
     fn shape(&self, cx: &Cx, r: Rect) -> Shape {
         Shape { rect: px(r, cx.scale), radius: views::radius(&self.what, r.h) * cx.scale }
+    }
+    /// Find the icon on the current page, including its scroll offset and monitor scale.
+    pub fn folder_icon(&self, id: u32, scale: f32) -> Option<Shape> {
+        let body = self.page.body.as_ref()?;
+        let index = body.out.spots.iter().position(|s| matches!(s.act, Act::StartTile(Tile::Folder(f)) if f == id))?;
+        let icon = views::start::tile_icon(self.page.place(Place::Body(index))?);
+        self.page.in_view(icon).then(|| Shape { rect: px(icon.offset(self.rect.x, self.rect.y), scale), radius: 7.0 * scale })
+    }
+    pub fn unfold(&self, cx: &Cx, icon: Option<Shape>) -> Result<()> {
+        if self.glass.leaving() {
+            // Reverse both fades and the shape spring without jumping back to the icon.
+            for v in [&self.page.root, &self.page.above] {
+                fade(v, None, 1.0, cx.motion.content_in(), Duration::ZERO)?;
+            }
+        } else {
+            if let Some(from) = icon.filter(|_| !cx.motion.reduced) {
+                self.glass.move_to(from, None)?;
+            }
+            self.page.enter(cx.motion, self.glass.anchor())?;
+        }
+        self.glass.move_to(self.shape(cx, self.rect), cx.motion.panel())?;
+        self.glass.fade_in(cx.motion.content_in())
+    }
+    pub fn fold(&self, motion: Motion, icon: Option<Shape>) -> Result<()> {
+        let Some(to) = icon else {
+            // Start itself is going away, so the icon is no longer there.
+            return self.glass.fade_out(motion.content_out(), Duration::ZERO);
+        };
+        self.page.leave(motion.content_out())?;
+        self.glass.move_to(to, motion.retreat())?;
+        self.glass.fade_out(motion.content_out(), motion.content_in())
     }
     /// Show `what` at `r`. Paints only when `dirty` touches what is shown.
     pub fn update(&mut self, cx: &Cx, what: &What, r: Rect, dirty: u32, spring: Option<Spring>) -> Result<()> {
@@ -928,16 +971,8 @@ impl Surface {
                 next.ring = Some(f);
             }
             next.paint(cx, &self.glass, what, r, false)?;
-            let (out, into) = (cx.motion.content_out(), cx.motion.content_in());
-            if !into.is_zero() {
-                let (ax, ay) = self.glass.anchor();
-                for v in [&next.root, &next.above] {
-                    fade(v, Some(0.0), 1.0, into, out.mul_f32(0.5))?;
-                    // It opens up together with the glass.
-                    v.SetCenterPoint(Vector3 { X: next.size.w * ax, Y: next.size.h * ay, Z: 0.0 })?;
-                    zoom(v, Some(0.95), 1.0, into * 3)?;
-                }
-            }
+            let out = cx.motion.content_out();
+            next.enter(cx.motion, self.glass.anchor())?;
             let was = std::mem::replace(&mut self.page, next);
             was.leave(out)?;
             self.old.push((was, Instant::now() + out));

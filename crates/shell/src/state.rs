@@ -27,7 +27,7 @@ pub enum What {
     Island(Island),
     Home,
     Start,
-    StartFolder,
+    StartFolder(u32),
     Code,
     /// What was copied, to choose from.
     Clips,
@@ -168,9 +168,7 @@ pub enum Act {
     Unpin(String),
     StartPin(String, bool),
     StartTile(Tile),
-    BackToPins,
     EditFolder(u32),
-    CancelRename,
     Ungroup(u32),
     MoveOut(u32, String),
     Uninstall(String),
