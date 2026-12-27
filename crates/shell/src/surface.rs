@@ -937,13 +937,17 @@ impl Surface {
         self.glass.fade_in(cx.motion.content_in())
     }
     pub fn fold(&self, motion: Motion, icon: Option<Shape>) -> Result<()> {
+        let out = motion.content_out();
         let Some(to) = icon else {
             // Start itself is going away, so the icon is no longer there.
-            return self.glass.fade_out(motion.content_out(), Duration::ZERO);
+            return self.glass.fade_out(out, Duration::ZERO);
         };
-        self.page.leave(motion.content_out())?;
+        self.page.leave(out)?;
         self.glass.move_to(to, motion.retreat())?;
-        self.glass.fade_out(motion.content_out(), motion.content_in())
+        // Follow the same spring as Start. Fade into the icon only at the end of the retreat.
+        let left = self.glass.left(Instant::now());
+        let fade = out.min(left);
+        self.glass.fade_out(fade, left - fade)
     }
     /// Show `what` at `r`. Paints only when `dirty` touches what is shown.
     pub fn update(&mut self, cx: &Cx, what: &What, r: Rect, dirty: u32, spring: Option<Spring>) -> Result<()> {
