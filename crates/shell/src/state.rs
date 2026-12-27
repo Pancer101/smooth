@@ -46,6 +46,7 @@ pub enum What {
     Carried(isize),
     Menu(Menu),
     Tip(String),
+    NotifIsland(u64),
     Settings(Page),
     Welcome(u8),
 }
@@ -204,7 +205,9 @@ pub enum Act {
     /// Show a thread of T3 Code.
     Agent(String),
     NoteDismiss(u32),
+    IslandDismiss(u64),
     NotesClear,
+    TestNotification,
     CopyCode,
     Day(Date),
     Month,
@@ -283,6 +286,23 @@ pub struct Toast {
     pub until: Instant,
     /// Where a click leads.
     pub to: To,
+}
+
+#[derive(Clone, Debug)]
+pub struct NotifIsland {
+    pub toast: Toast,
+    pub phase: smooth_core::island::Phase,
+    pub until: Instant,
+    pub hold: Duration,
+    /// `None` shows on every screen (`IslandScreen::All`).
+    pub monitor: Option<isize>,
+    pub seq: u64,
+}
+
+impl NotifIsland {
+    pub fn shows_on(&self, monitor: isize) -> bool {
+        self.monitor.is_none_or(|m| m == monitor)
+    }
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum To {
@@ -404,6 +424,8 @@ pub struct State {
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
     pub toast: Option<Toast>,
+    pub notif_islands: Vec<NotifIsland>,
+    pub notif_seq: u64,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
     pub code: Option<Code>,
@@ -497,6 +519,8 @@ impl State {
             notes: vec![],
             notes_denied: false,
             toast: None,
+            notif_islands: vec![],
+            notif_seq: 0,
             code: None,
             shot: None,
             volume_until: None,
@@ -622,7 +646,7 @@ impl State {
     }
     pub fn pill(&self) -> Pill {
         let now = Instant::now();
-        let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
+        let toast = (!self.cfg.alerts.island).then(|| self.toast.as_ref().map(|t| t.until).filter(|t| *t > now)).flatten();
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
         if self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume

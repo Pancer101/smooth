@@ -244,6 +244,25 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "menu-language" => What::Menu(Menu::Language),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
         "tip" => What::Tip("Visual Studio Code".into()),
+        "settings-island" => {
+            st.cfg.alerts.island = true;
+            What::Settings(Page::Alerts)
+        }
+        "notif-island" => {
+            st.cfg.alerts.island = true;
+            if let Some(n) = st.notes.first().cloned() {
+                let soon = Instant::now() + Duration::from_secs(6);
+                st.notif_islands = vec![NotifIsland {
+                    toast: Toast { note: n, until: soon, to: To::Sender },
+                    phase: smooth_core::island::Phase::Expanded,
+                    until: soon,
+                    hold: Duration::from_secs(6),
+                    monitor: None,
+                    seq: 1,
+                }];
+            }
+            What::NotifIsland(1)
+        }
         "welcome0" => What::Welcome(0),
         "welcome1" => What::Welcome(1),
         "welcome2" => What::Welcome(2),
