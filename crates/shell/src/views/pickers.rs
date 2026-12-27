@@ -198,10 +198,14 @@ pub fn card(p: &Painter, x: &Card, r: Rect) {
     }
 }
 
+/// How round what lies on a picture is.
+fn corner(r: Rect) -> f32 {
+    (r.h / 2.0).min(14.0)
+}
 /// A button or field on a picture needs something to lie on.
 fn plate(ui: &Ui, r: Rect, over: bool) {
     if over {
-        ui.p.fill(r, (r.h / 2.0).min(14.0), Color::BLACK.alpha(0.42));
+        ui.p.fill(r, corner(r), Color::BLACK.alpha(0.42));
     }
 }
 /// The search and the buttons beside it, from the right. Returns what is left of the row.
@@ -209,7 +213,12 @@ fn tools(ui: &mut Ui, mut a: Rect, over: bool, search: f32) -> Rect {
     for (glyph, name, act) in [(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Games))), (g::ADD, tr("Add a game"), Act::AddGame)] {
         let r = a.cut_right(HEAD).center(40.0, 40.0);
         plate(ui, r, over);
-        ui.icon_button(r, glyph, name, act).tip = Some(name.into());
+        let s = ui.icon_button(r, glyph, name, act);
+        s.tip = Some(name.into());
+        if over {
+            // The highlight fills the plate, corners and all.
+            s.glow = Some(corner(r));
+        }
         a.cut_right(8.0);
     }
     let w = search.min(a.w);
