@@ -3,6 +3,29 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.1
+
+This is the first Windows 11 x64 release of the Pancer101 fork, based on Smooth 0.6.0. Download **smooth.exe** below. This build checks the fork for future updates.
+
+### Start menu
+
+- Drag shortcuts between other pins to reorder them. Hold one shortcut over another to create a folder, then click the folder title to rename it.
+- Open folders over Start and click outside to close them. Glass folder icons show a preview of the apps inside.
+- Choose **Settings → Start and search → Import** to bring over Windows Start pins. Preview the shortcut and folder counts, then add missing apps or replace the layout. You can undo the import until you edit your pins or exit Smooth.
+- Import runs only on request. If Windows does not expose a matching folder layout, the preview shows zero folders and lists the shortcuts individually.
+
+### Games, dock and notifications
+
+- Open the game launcher from Start or the bar. Choose a view, mark favourites and assign a shortcut in **Settings → Games**.
+- Steam icons keep transparent backgrounds. Square game icons have rounded corners.
+- Drag files and folders onto the dock, browse pinned folders and preview windows by hovering over thumbnails.
+- Try the new window transitions or right-click a window in Alt+Tab to close it.
+- Turn on **Notification island** in **Settings → Notifications** for stacked alerts at the top of the screen. The central pill remains the default.
+
+### Trying the build
+
+Run `smooth.exe --try` to keep the Windows taskbar visible while testing. The **SHA256SUMS.txt** file contains the checksum for the executable.
+
 ## 0.6.0
 
 ### New
