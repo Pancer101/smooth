@@ -1,7 +1,7 @@
 //! What was copied: keeping it, choosing from it, putting it where the user was writing, and offering
 //! a screenshot in the pill.
 use crate::app::{file, App, Tick};
-use crate::icons::BIG;
+use crate::icons::{of_game, BIG, HERO};
 use crate::jobs::Copied;
 use crate::overlay::Slot;
 use crate::state::*;
@@ -59,6 +59,8 @@ const AGAIN: Duration = Duration::from_secs(5);
 const SNIPPING: &str = "Microsoft.ScreenSketch_";
 /// How many large pictures stay in memory while the list is open.
 const LARGE: usize = 12;
+/// The same for those that fill the panel of games.
+const BEHIND: usize = 6;
 
 impl App {
     /// Something was copied somewhere.
@@ -131,6 +133,11 @@ impl App {
         let n = icons.keys().filter(|k| k.starts_with(BIG)).count();
         if !open && n > 0 || n > LARGE {
             icons.retain(|k, _| !k.starts_with(BIG) || shot.as_ref() == Some(k));
+        }
+        // The same with those behind the games; the other pictures of games leave with their panel.
+        let games = self.panel() == Some(&What::Games);
+        if icons.keys().filter(|k| k.starts_with(HERO)).count() > BEHIND || !games {
+            icons.retain(|k, _| if games { !k.starts_with(HERO) } else { !of_game(k) });
         }
     }
 

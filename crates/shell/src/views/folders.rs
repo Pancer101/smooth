@@ -33,7 +33,7 @@ pub fn draw(ui: &mut Ui, path: &str, view: View) {
             s.alt = Act::Open(What::Menu(Menu::File(target.into())));
             s.tip = Some(name.into());
             let draw = Drawn::Fan { name: name.into(), icon: item.and_then(|e| st.icon(&e.path)), left, dir: item.is_some_and(|e| e.dir), index: i, explorer: item.is_none() };
-            ui.out.sprites.push(Sprite { key: format!("entry:{i}"), r, draw, magnify: false });
+            ui.out.sprites.push(Sprite { key: format!("entry:{i}"), r, draw, magnify: false, pose: None });
         }
         return;
     }

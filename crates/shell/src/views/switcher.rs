@@ -1,8 +1,10 @@
 //! Alt+Tab: live pictures of every window, numbered, filtered by typing.
 use crate::state::*;
 use crate::ui::*;
+use smooth_compose::{Align, Painter};
+use smooth_core::color::Palette;
 use smooth_core::i18n::tr;
-use smooth_core::rect;
+use smooth_core::{rect, Rect};
 
 const PAD: f32 = 16.0;
 const HEAD: f32 = 32.0;
@@ -65,21 +67,35 @@ pub fn draw(ui: &mut Ui) {
         }
         let s = ui.spot(r, &win.title, 16.0, Act::Window(*hwnd));
         s.role = Role::Radio(on);
+        s.alt = Act::CloseWindow(*hwnd);
         s.glow = None;
-        let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
-        ui.picture(&IconRef::App(id.clone()), t.cut_left(18.0).center(17.0, 17.0));
-        t.cut_left(7.0);
-        if i < 9 {
-            ui.center(&(i + 1).to_string(), t.cut_right(18.0), 11.0, 600, c.faint);
-        }
-        ui.text(&win.title, t, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
-        let shot = rect(r.x + 7.0, r.y + 30.0, r.w - 14.0, r.h - 37.0);
-        ui.p.fill(shot, 11.0, c.card);
-        if win.minimized {
-            // The window manager keeps the last picture of it, which covers this. One that was never open has none.
-            ui.picture(&IconRef::App(id), shot.center(48.0, 48.0));
-        }
-        ui.out.thumbs.push((*hwnd, shot));
+        let t = Tile { icon: st.icon(&id), app: st.app_name(&id), title: win.title.clone(), number: (i < 9).then_some(i + 1), on, minimized: win.minimized };
+        // On a layer of its own, so that it can travel when another one closes.
+        ui.out.sprites.push(Sprite { key: format!("tile:{hwnd}"), r, draw: Drawn::Tile(t), magnify: false, pose: None });
+        ui.out.thumbs.push((*hwnd, shot(r)));
+    }
+}
+/// Where the picture of a window goes on its tile.
+fn shot(r: Rect) -> Rect {
+    rect(r.x + 7.0, r.y + 30.0, r.w - 14.0, r.h - 37.0)
+}
+pub fn tile(p: &Painter, c: &Palette, w: &Tile, r: Rect) {
+    let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
+    let icon = |r: Rect| match &w.icon {
+        Some(b) => p.image_fit(b, r, 1.0),
+        None => letter(p, c, &w.app, r),
+    };
+    icon(t.cut_left(18.0).center(17.0, 17.0));
+    t.cut_left(7.0);
+    if let Some(n) = w.number {
+        p.text(&n.to_string(), t.cut_right(18.0), Ui::style(11.0, 600, c.faint, Align::Center));
+    }
+    p.text(&w.title, t, Ui::style(12.0, if w.on { 600 } else { 400 }, if w.on { c.text } else { c.dim }, Align::Left));
+    let shot = shot(r);
+    p.fill(shot, 11.0, c.card);
+    if w.minimized {
+        // The window manager keeps the last picture of it, which covers this. One that was never open has none.
+        icon(shot.center(48.0, 48.0));
     }
 }
 
@@ -87,7 +103,7 @@ pub fn draw(ui: &mut Ui) {
 mod tests {
     use super::*;
     #[test]
-    fn minimized_windows_have_a_picture_too() {
+    fn every_window_has_a_picture_and_a_way_to_close_it() {
         use windows::Win32::System::WinRT::*;
         // The compositor wants one on its thread.
         let queue = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
@@ -100,17 +116,19 @@ mod tests {
         }
         let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
         let (w, h) = size(&st, ctx);
-        let mut shown = vec![];
+        let (mut shown, mut closes) = (vec![], vec![]);
         let gfx = smooth_compose::Gfx::new().unwrap();
         gfx.offscreen(w.ceil() as u32, h.ceil() as u32, 1.0, |p| {
             p.inner(rect(0.0, 0.0, w, h), |p| {
                 let mut ui = Ui::new(p, &st, ctx);
                 draw(&mut ui);
                 shown = ui.out.thumbs.iter().map(|t| t.0).collect();
+                closes = ui.out.spots.iter().filter_map(|s| if let Act::CloseWindow(h) = s.alt { Some(h) } else { None }).collect();
             })
         })
         .unwrap();
         assert_eq!(shown, [1, 2]);
+        assert_eq!(closes, [1, 2], "a right click closes the window it is on");
     }
 
     #[test]

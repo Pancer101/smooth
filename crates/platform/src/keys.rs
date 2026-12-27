@@ -1,6 +1,7 @@
 //! The keys the shell answers instead of Windows. The hook has a thread to itself: whatever the
 //! rest of the program does, typing stays immediate.
 use crate::Post;
+use smooth_core::shortcut::Chord;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use windows::Win32::Foundation::*;
@@ -28,6 +29,10 @@ pub enum Key {
     Clips,
     /// Ctrl+Win+V: the volume of each app, and where the sound goes.
     Sound,
+    /// The shortcut chosen for the games.
+    Games,
+    /// What was pressed while `LEARN` was set; nothing for Esc.
+    Learned(Option<Chord>),
     /// Alt+Tab pressed; true goes backwards.
     Switch(bool),
     /// Alt released: go to the chosen window.
@@ -48,6 +53,10 @@ pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
 pub static NOTES: AtomicBool = AtomicBool::new(false);
+/// The shortcut for the games, packed.
+pub static GAMES: AtomicU32 = AtomicU32::new(0);
+/// The next key is not for anybody: somebody is choosing a shortcut.
+pub static LEARN: AtomicBool = AtomicBool::new(false);
 /// Set by the shell while the window switcher is open.
 pub static SWITCHING: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicU32 = AtomicU32::new(0);
@@ -79,6 +88,8 @@ struct Machine {
     alt: bool,
     shift: bool,
     alt_kept: bool,
+    /// The key of a shortcut the user chose, until it is let go; 0 for none.
+    chosen: u16,
     /// Windows does not know that Win is down, see `On::deaf`.
     hidden: bool,
     down: [bool; 256],
@@ -98,13 +109,14 @@ impl Default for Machine {
             alt: false,
             shift: false,
             alt_kept: false,
+            chosen: 0,
             hidden: false,
             down: [false; 256],
             eaten: [false; 256],
         }
     }
 }
-#[derive(Debug, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
 struct Verdict {
     swallow: bool,
     /// Slip a meaningless key in, so that releasing Win or Alt does not count as pressing it alone.
@@ -118,6 +130,8 @@ struct On {
     volume: bool,
     clips: bool,
     notes: bool,
+    games: Option<Chord>,
+    learn: bool,
     switching: bool,
     /// Windows refuses the keys we would slip in. Some games see to that, even while they are minimised. Then the only
     /// way to keep its Start menu closed is not to tell it about Win at all.
@@ -161,6 +175,12 @@ impl Machine {
                 self.down[VK_RWIN.0 as usize] = false;
             }
         }
+        // The same, and Win is the first key afterwards: it is being pressed anew. Only where Windows knew of the last press.
+        if win && self.win && !self.hidden && self.win_async && !h.win && now.wrapping_sub(self.win_at) >= 1000 {
+            (self.win, self.win_async, self.used) = (false, false, false);
+            self.down[VK_LWIN.0 as usize] = false;
+            self.down[VK_RWIN.0 as usize] = false;
+        }
         self.alt &= h.alt;
         self.shift &= h.shift;
         if !h.ctrl {
@@ -192,6 +212,13 @@ impl Machine {
             self.eaten[i] = true;
         }
         out
+    }
+    /// This key with the ones held is ours. Neither Win nor Alt may count as pressed alone afterwards.
+    fn keep(&mut self, vk: u16, k: Key) -> Verdict {
+        self.chosen = vk;
+        self.kept |= self.win;
+        self.alt_kept |= self.alt;
+        Verdict { swallow: true, mask: self.win, key: Some(k) }
     }
     fn decide(&mut self, vk: u16, down: bool, was: bool, on: &On, now: u32) -> Verdict {
         let v = VIRTUAL_KEY(vk);
@@ -245,6 +272,18 @@ impl Machine {
             }
             _ => {}
         }
+        let ctrl = self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize];
+        let chord = Chord { win: self.win, ctrl, alt: self.alt, shift: self.shift, key: vk as u8 };
+        // While the finger stays on it, it is still the same press.
+        if down && was && self.chosen == vk {
+            return Verdict { swallow: true, ..Default::default() };
+        }
+        self.chosen = 0;
+        // The last ones are not on any keyboard.
+        if on.learn && down && !was && vk < 0xE7 {
+            let nothing = v == VK_ESCAPE && !(chord.win || chord.ctrl || chord.alt || chord.shift);
+            return self.keep(vk, Key::Learned((!nothing).then_some(chord)));
+        }
         if on.volume && !self.win {
             let k = match v {
                 VK_VOLUME_UP => Some(Key::VolumeUp),
@@ -268,8 +307,10 @@ impl Machine {
             self.alt_kept = true;
             return Verdict { swallow: true, mask: false, key: down.then_some(Key::SwitchKey(vk)) };
         }
+        if down && !was && on.games == Some(chord) {
+            return self.keep(vk, Key::Games);
+        }
         if self.win {
-            let ctrl = self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize];
             if !self.alt && ctrl && !self.shift && vk == 0x56 && on.win {
                 self.kept = true;
                 return Verdict { swallow: true, mask: down && !was, key: (down && !was).then_some(Key::Sound) };
@@ -331,6 +372,39 @@ fn mask_key() -> bool {
 fn press(v: VIRTUAL_KEY, up: bool) -> INPUT {
     INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: v, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, dwExtraInfo: OURS, ..Default::default() } } }
 }
+/// What the keyboard in use has on a key, if it is a sign.
+pub fn sign(key: u8) -> Option<String> {
+    let n = unsafe { MapVirtualKeyW(key as u32, MAPVK_VK_TO_CHAR) } & 0x7fff_ffff;
+    char::from_u32(n).filter(|c| !c.is_control() && !c.is_whitespace()).map(|c| c.to_uppercase().collect())
+}
+/// What these keys write. Ctrl and Alt together are what many keyboards have as AltGr.
+pub fn writes(c: Chord) -> Option<String> {
+    if c.win || !c.ctrl || !c.alt {
+        return None;
+    }
+    let mut held = [0u8; 256];
+    for k in [Some(VK_CONTROL), Some(VK_MENU), c.shift.then_some(VK_SHIFT)].into_iter().flatten() {
+        held[k.0 as usize] = 0x80;
+    }
+    let (mut out, key) = ([0u16; 8], c.key as u32);
+    // 4: leave alone what has been typed so far. Less than zero is an accent that waits for its letter.
+    let n = unsafe { ToUnicodeEx(key, MapVirtualKeyW(key, MAPVK_VK_TO_VSC), &held, &mut out, 4, Some(GetKeyboardLayout(0))) };
+    let text = String::from_utf16_lossy(&out[..(n.unsigned_abs() as usize).min(out.len())]);
+    (!text.is_empty() && !text.chars().any(char::is_control)).then_some(text)
+}
+/// Has another program asked Windows for these keys? One that listens the way we do is not found.
+pub fn taken(c: Chord) -> bool {
+    const ID: i32 = 0x534d;
+    let mods = [(c.win, MOD_WIN), (c.ctrl, MOD_CONTROL), (c.alt, MOD_ALT), (c.shift, MOD_SHIFT)];
+    let mods = mods.iter().filter(|m| m.0).fold(MOD_NOREPEAT, |a, m| a | m.1);
+    unsafe {
+        let free = RegisterHotKey(None, ID, mods, c.key as u32);
+        if free.is_ok() {
+            let _ = UnregisterHotKey(None, ID);
+        }
+        free.is_err_and(|e| e.code() == ERROR_HOTKEY_ALREADY_REGISTERED.to_hresult())
+    }
+}
 /// Press Ctrl+V for the user.
 pub fn paste() {
     unsafe {
@@ -356,6 +430,8 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     volume: VOLUME.load(Relaxed),
                     clips: CLIPS.load(Relaxed),
                     notes: NOTES.load(Relaxed),
+                    games: Chord::unpack(GAMES.load(Relaxed)),
+                    learn: LEARN.load(Relaxed),
                     switching: SWITCHING.load(Relaxed),
                     // Tried out before it matters: once Windows has seen Win it is too late.
                     deaf: down && matches!(VIRTUAL_KEY(k.vkCode as u16), VK_LWIN | VK_RWIN) && !mask_key(),
@@ -387,6 +463,9 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                         // Before the shell gets to it, so the next key already goes to the switcher.
                         if matches!(key, Key::Switch(_)) {
                             SWITCHING.store(true, Relaxed);
+                        }
+                        if matches!(key, Key::Learned(_)) {
+                            LEARN.store(false, Relaxed);
                         }
                         p(key);
                     }
@@ -506,7 +585,8 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win_only: false, win: true, alt_tab: true, volume: true, clips: true, notes: true, switching: false, deaf: false };
+    const ALL: On = On { win_only: false, win: true, alt_tab: true, volume: true, clips: true, notes: true, games: Some(WIN_G), learn: false, switching: false, deaf: false };
+    const WIN_G: Chord = Chord { win: true, ctrl: false, alt: false, shift: false, key: 0x47 };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on, 0, false)).collect()
     }
@@ -529,7 +609,7 @@ mod tests {
     }
     #[test]
     fn game_mode_keeps_win_combinations_native() {
-        let on = On { win_only: true, win: false, alt_tab: false, volume: false, clips: false, notes: false, switching: false, deaf: false };
+        let on = On { win_only: true, win: false, alt_tab: false, volume: false, clips: false, notes: false, games: None, learn: false, switching: false, deaf: false };
         for win in [LWIN, VK_RWIN.0] {
             let press = [(win, true), (win, false)];
             assert_eq!(run(&mut Machine::default(), &on, &press)[1], Verdict { swallow: false, mask: true, key: Some(Key::Win) });
@@ -578,7 +658,7 @@ mod tests {
     #[test]
     fn game_switcher_works_with_or_without_start() {
         for win_only in [false, true] {
-            let on = On { win_only, win: false, alt_tab: true, volume: false, clips: false, notes: false, switching: false, deaf: false };
+            let on = On { win_only, win: false, alt_tab: true, volume: false, clips: false, notes: false, games: None, learn: false, switching: false, deaf: false };
             let mut m = Machine::default();
             let start = run(&mut m, &on, &[(ALT, true), (TAB, true)]);
             assert_eq!(start[1], Verdict { swallow: true, mask: false, key: Some(Key::Switch(false)) });
@@ -647,6 +727,73 @@ mod tests {
         }
     }
     #[test]
+    fn the_games() {
+        const G: u16 = 0x47;
+        let press = [(LWIN, true), (G, true), (G, false), (LWIN, false)];
+        let v = run(&mut Machine::default(), &On { win: false, ..ALL }, &press);
+        assert_eq!((v[1].key, v[1].swallow, v[2].swallow, v[3].mask, v[3].key), (Some(Key::Games), true, true, true, None));
+        // Held down it opens them once, and types nothing if Win is let go first.
+        let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (G, true), (G, true), (LWIN, false), (G, true), (G, false)]);
+        assert_eq!(v.iter().filter(|v| v.key.is_some()).count(), 1);
+        assert!(v[2].swallow && v[4].swallow && v[5].swallow);
+        // Off, it is the Game Bar's, and so is Win+Alt+G, which records, at any time.
+        for (on, keys) in [(On { games: None, ..ALL }, &press[..]), (ALL, &[(LWIN, true), (ALT, true), (G, true), (G, false), (ALT, false), (LWIN, false)])] {
+            assert!(run(&mut Machine::default(), &on, keys).iter().all(|v| *v == Verdict::default()));
+        }
+    }
+    #[test]
+    fn any_shortcut_for_the_games() {
+        const CTRL: u16 = VK_LCONTROL.0;
+        const G: u16 = 0x47;
+        let on = On { games: Some(Chord { ctrl: true, alt: true, ..Chord { win: false, ..WIN_G } }), ..ALL };
+        let v = run(&mut Machine::default(), &on, &[(CTRL, true), (ALT, true), (G, true), (G, false), (ALT, false), (CTRL, false)]);
+        // Alt on its own would open the menu of the window in front.
+        assert_eq!((v[2], v[3].swallow, v[4].mask, v[5]), (Verdict { swallow: true, mask: false, key: Some(Key::Games) }, true, true, Verdict::default()));
+        // One key more or less is another shortcut.
+        const SHIFT: u16 = VK_LSHIFT.0;
+        for keys in [&[(CTRL, true), (G, true), (G, false), (CTRL, false)][..], &[(CTRL, true), (ALT, true), (SHIFT, true), (G, true)], &[(G, true), (G, false)]] {
+            assert!(run(&mut Machine::default(), &on, keys).iter().all(|v| v.key.is_none() && !v.swallow));
+        }
+    }
+    #[test]
+    fn asks_windows_about_a_shortcut() {
+        let c = Chord::parse("Win+Ctrl+Alt+Shift+F23").unwrap();
+        assert!(!taken(c));
+        // Another thread has it, as another program would.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        let t = std::thread::spawn(move || unsafe {
+            RegisterHotKey(None, 1, MOD_WIN | MOD_CONTROL | MOD_ALT | MOD_SHIFT, 0x86).unwrap();
+            tx.send(()).unwrap();
+            let _ = wait.recv();
+            let _ = UnregisterHotKey(None, 1);
+        });
+        rx.recv().unwrap();
+        assert!(taken(c));
+        drop(done);
+        t.join().unwrap();
+        assert!(!taken(c));
+        assert_eq!((sign(0x47).as_deref(), sign(0x20), sign(0x70)), (Some("G"), None, None));
+        assert_eq!((writes(c), writes(Chord { win: false, ..c }), writes(WIN_G)), (None, None, None));
+    }
+    #[test]
+    fn learns_a_shortcut() {
+        const G: u16 = 0x47;
+        let on = On { learn: true, ..ALL };
+        let mut m = Machine::default();
+        assert_eq!(run(&mut m, &on, &[(LWIN, true)])[0].key, None);
+        // Even one that is in use, and Windows sees nothing of it.
+        let v = m.step(G, true, &on, 0, false);
+        assert_eq!(v, Verdict { swallow: true, mask: true, key: Some(Key::Learned(Some(WIN_G))) });
+        // It has been learned by now, and the finger is still there.
+        let v = run(&mut m, &ALL, &[(G, true), (G, false), (LWIN, false)]);
+        assert!(v[0].swallow && v[1].swallow && v[2].mask && v.iter().all(|v| v.key.is_none()));
+        let v = run(&mut Machine::default(), &on, &[(VK_ESCAPE.0, true), (VK_ESCAPE.0, false)]);
+        assert_eq!((v[0].key, v[1].swallow), (Some(Key::Learned(None)), true));
+        let v = run(&mut Machine::default(), &on, &[(ALT, true), (TAB, true)]);
+        assert_eq!(v[1].key, Some(Key::Learned(Some(Chord { alt: true, key: TAB as u8, ..Default::default() }))));
+    }
+    #[test]
     fn alt_tab() {
         let mut m = Machine::default();
         let v = run(&mut m, &ALL, &[(ALT, true), (TAB, true)]);
@@ -680,6 +827,16 @@ mod tests {
         run(&mut m, &ALL, &[(LWIN, true), (0x4C, true)]);
         m.agree(0x41, Held { win: false, alt: false, shift: false, ctrl: false }, 100);
         assert_eq!(m.step(0x41, true, &ALL, 100, false), Verdict::default(), "just the letter a");
+        // The next key is Win again: it is on its own this time.
+        let held = |win| Held { win, alt: false, shift: false, ctrl: false };
+        let mut m = Machine::default();
+        m.step(LWIN, true, &ALL, 0, false);
+        m.agree(0x4C, held(true), 100);
+        m.step(0x4C, true, &ALL, 100, false);
+        m.agree(LWIN, held(false), 9000);
+        m.step(LWIN, true, &ALL, 9000, false);
+        m.agree(LWIN, held(true), 9100);
+        assert_eq!(m.step(LWIN, false, &ALL, 9100, false), Verdict { swallow: false, mask: true, key: Some(Key::Win) });
     }
     #[test]
     fn deferred_win_and_injected_replay_for_win_space() {
@@ -803,7 +960,7 @@ mod tests {
     }
     #[test]
     fn everything_off_changes_nothing() {
-        let off = On { win: false, alt_tab: false, volume: false, clips: false, notes: false, ..ALL };
+        let off = On { win: false, alt_tab: false, volume: false, clips: false, notes: false, games: None, ..ALL };
         let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
     }

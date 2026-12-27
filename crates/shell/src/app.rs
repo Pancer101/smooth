@@ -15,6 +15,7 @@ use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, 
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::release::{Memory, News, Version};
+use smooth_core::shortcut::{Chord, Clash};
 use smooth_core::stash::StashKind;
 use smooth_core::store::{self, KeptTimer};
 use smooth_core::tray_menu::{self, Foreground, MenuFocus};
@@ -80,6 +81,8 @@ pub enum Tick {
     Apps,
     Files,
     Towns,
+    /// Nobody pressed the keys for a shortcut.
+    Learn,
     Rescan,
     Weather,
     Calendars,
@@ -711,6 +714,7 @@ impl App {
                     jobs::towns(&self.link, &q);
                 }
             }
+            Tick::Learn => self.learn(false),
             Tick::Rescan => {
                 let cmd = match self.panel() {
                     Some(What::Quick(Quick::Wifi)) => net::Cmd::Scan,
@@ -1142,6 +1146,11 @@ impl App {
                 if st.icons.borrow().len() > 500 {
                     st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
                 }
+                if p.is_some() {
+                    st.failed.borrow_mut().remove(&k);
+                } else {
+                    st.failed.borrow_mut().insert(k.clone());
+                }
                 st.icons.borrow_mut().insert(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
                 self.dirty |= topic::ICONS;
             }
@@ -1162,6 +1171,19 @@ impl App {
                 self.windows();
                 self.refresh_search();
                 self.dirty |= topic::APPS | topic::SEARCH;
+                self.find_games();
+            }
+            Msg::Games(v) => {
+                if st.games != v {
+                    let was = crate::views::games::chosen(st).map(|g| g.id.clone());
+                    st.games = v;
+                    self.dirty |= topic::APPS;
+                    self.stay_with(was);
+                }
+            }
+            Msg::AddGame(p) => {
+                self.add_games(vec![p]);
+                self.open(What::Games, None, None);
             }
             Msg::AppsChanged => {
                 self.apps_changed(1200);
@@ -1288,6 +1310,16 @@ impl App {
             Msg::ChosenIcon(id, path) => self.set(move |c| {
                 c.bar.icons.insert(id.clone(), path.clone());
             }),
+            Msg::ChosenPicture(_, p, false) => self.say(tr("This file cannot be read"), &util::file_stem(&p)),
+            Msg::ChosenPicture(id, path, true) => {
+                self.set(|c| {
+                    c.games.pictures.insert(id.clone(), path);
+                });
+                // Where the new one can be seen.
+                self.open(What::Games, None, None);
+                self.stay_with(Some(id));
+            }
+            Msg::NotStarted(name) => self.say(tr("That did not work"), &name),
             Msg::Picked(p) => self.picked(p),
         }
     }
@@ -1459,10 +1491,46 @@ impl App {
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
         keys::NOTES.store(on && self.st.cfg.home.notifications, Relaxed);
-        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips || wins::CLOSING.load(Relaxed) || wins::CAPTIONS.load(Relaxed)) {
+        // In a game, one with the Windows key goes with that key.
+        let games = self.st.cfg.games.chord().filter(|c| !self.run.trial && (!self.game || g.win_key || !c.win));
+        keys::GAMES.store(Chord::pack(games), Relaxed);
+        if win_only || games.is_some() || self.st.learning || alt_tab || on && (g.win_key || g.media_keys || clips || wins::CLOSING.load(Relaxed) || wins::CAPTIONS.load(Relaxed)) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
+        }
+    }
+    /// Wait for the keys of a shortcut for the games, or stop waiting.
+    pub fn learn(&mut self, on: bool) {
+        if !on && !self.st.learning && self.st.clash.is_none() {
+            return;
+        }
+        (self.st.learning, self.st.clash) = (on, None);
+        keys::LEARN.store(on, Relaxed);
+        self.cancel(Tick::Learn);
+        if on {
+            self.after(Tick::Learn, 10_000);
+        }
+        self.take_keys();
+        self.dirty |= topic::VIEW;
+    }
+    pub fn learned(&mut self, c: Option<Chord>) {
+        if !self.st.learning {
+            return;
+        }
+        // On its own it would be missing from what is typed: wait for another one.
+        if c.is_some_and(|c| !c.works()) {
+            return self.learn(true);
+        }
+        self.learn(false);
+        let Some(c) = c.filter(|c| Some(*c) != self.st.cfg.games.chord()) else { return };
+        // Nothing is changed before the user has read who else wants it.
+        match c.clash().or_else(|| keys::writes(c).map(Clash::Writes)).or_else(|| keys::taken(c).then_some(Clash::Taken)) {
+            Some(who) => {
+                crate::uia::announce(self, &crate::views::settings::warning(&who));
+                self.st.clash = Some((c, who));
+            }
+            None => self.set(|s| s.games.key = c.to_string()),
         }
     }
     /// Hide the taskbar, take the keys: whatever the settings say.
@@ -1498,6 +1566,28 @@ impl App {
             self.apps_at = Some(Instant::now());
             jobs::apps(&self.link);
         }
+    }
+    pub fn find_games(&self) {
+        jobs::games(&self.link, self.st.apps.clone(), self.st.cfg.games.added.clone());
+    }
+    /// Whatever has changed about the list of games: the chosen one is still the same, or the one that took its place.
+    fn stay_with(&mut self, id: Option<String>) {
+        if self.panel() == Some(&What::Games) {
+            let (v, _) = crate::views::games::shown(&self.st);
+            let at = v.iter().position(|g| Some(&g.id) == id.as_ref()).unwrap_or(self.st.selected.min(v.len().saturating_sub(1)));
+            self.choose_game(at);
+        }
+    }
+    /// List these with the games, or again if they were hidden.
+    pub fn add_games(&mut self, ids: Vec<String>) {
+        self.set(|c| {
+            c.games.hidden.retain(|h| !ids.contains(h));
+            for id in ids {
+                if !c.games.added.contains(&id) {
+                    c.games.added.push(id);
+                }
+            }
+        });
     }
     /// Look at the apps again in `ms`, and twice more: Windows takes some seconds to put a new shortcut into its own
     /// list, or to drop one, and does not say when it has.
@@ -1780,6 +1870,7 @@ impl App {
         }
         self.clear_tray_menu();
         self.close_menu();
+        self.learn(false);
         self.cancel(Tick::Unhover);
         // A screen that has just lost its bar cannot show anything.
         let monitor = monitor.filter(|m| self.screen(*m).is_some()).unwrap_or_else(|| match &self.shown.panel {
@@ -1789,7 +1880,7 @@ impl App {
         let island = match &what {
             What::Widget(i) => *i,
             What::Weather | What::Quick(_) => Island::Status,
-            What::Start if self.st.cfg.bar.floating_panels => Island::Apps,
+            What::Start | What::Games if self.st.cfg.bar.floating_panels => Island::Apps,
             What::Windows(_) | What::Folder(..) => Island::Apps,
             _ => Island::Pill,
         };
@@ -1804,7 +1895,7 @@ impl App {
             let button = bar.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(w) if w == target));
             Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
         });
-        if self.game && matches!(what, What::Start | What::Switcher) {
+        if self.game && matches!(what, What::Start | What::Games | What::Switcher) {
             if let Some(screen) = self.screen(monitor) {
                 screen.vanish(false);
             }
@@ -1865,6 +1956,12 @@ impl App {
                     jobs::recent(&self.link);
                 }
             }
+            What::Games => {
+                self.st.drafts.insert(Field::Games, TextBox::default());
+                (self.st.selected, self.st.games_from) = (0, 0);
+                self.set_field(Some(Field::Games));
+                self.find_games();
+            }
             What::Clips => self.open_clips(),
             What::Home => {
                 self.st.day = self.st.today();
@@ -1915,6 +2012,7 @@ impl App {
         }
         self.clear_tray_menu();
         self.close_menu();
+        self.learn(false);
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
         if p.what == What::Switcher {
@@ -1922,6 +2020,12 @@ impl App {
         }
         if matches!(p.what, What::Folder(..)) {
             self.st.folder = Default::default();
+        }
+        if p.what == What::Games {
+            // Large pictures, and quickly loaded again.
+            self.st.icons.borrow_mut().retain(|k, _| !crate::icons::of_game(k));
+            self.st.failed.borrow_mut().retain(|k| !crate::icons::of_game(k));
+            self.st.tints.borrow_mut().clear();
         }
         self.commit_field();
         self.set_field(None);
@@ -2354,6 +2458,7 @@ impl App {
     /// Change the settings and do whatever follows from the change.
     pub fn set(&mut self, f: impl FnOnce(&mut Config)) {
         let was = self.st.cfg.clone();
+        let game = crate::views::games::chosen(&self.st).map(|g| g.id.clone());
         f(&mut self.st.cfg);
         self.st.cfg.repair();
         let now = self.st.cfg.clone();
@@ -2395,11 +2500,17 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.home.notifications, c.bar.reserve_space, c.bar.hide)
+            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.home.notifications, c.bar.reserve_space, (c.bar.hide, c.games.chord()))
         };
         if g(&was) != g(&now) || was.look.close != now.look.close || was.look.independent_windows != now.look.independent_windows {
             self.take_over();
             self.look_around();
+        }
+        if was.games != now.games {
+            self.stay_with(game);
+        }
+        if was.games.added != now.games.added {
+            self.find_games();
         }
         if !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();

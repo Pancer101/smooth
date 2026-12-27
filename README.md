@@ -56,7 +56,11 @@ Press Enter or click away to save the name, or press Esc to cancel the edit.
 Drag a shortcut out onto Start to move it back. Click outside the folder to close it.
 Right-click a folder and choose *Ungroup* to put all its apps back in *Pinned*.
 
-**Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete to close.
+**Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete or a right click to close.
+
+**Games** from Steam, Epic, Riot, Ubisoft, GOG, EA, Battle.net and Xbox are together in one panel, on a wall of cards, in front of
+their own artwork, in a ring, or as plain icons. It opens from the bar, from Start, or with a shortcut you choose. Type to find one, press Enter to play. A right click
+gives a game another picture, makes it a favourite or hides it. Nothing is downloaded: the artwork is what Steam keeps on your computer.
 
 **AI plan limits** of all your accounts are one small mark on the bar, a ring for each that empties as the plan is used,
 quiet until little is left. A click shows how much of every limit is left, when it starts over, and whether it will last at
@@ -198,7 +202,7 @@ may be left out. For several accounts, give a list of these, or `{"accounts": [.
 - While a program that runs as administrator is in front, Windows keeps its keys from normal programs, so the Windows key and
   Alt+Tab behave as usual there.
 - Some parts have only been tested with made-up data, because the computer they were written on does not have the hardware:
-  battery, laptop brightness, joining a Wi-Fi network.
+  battery, laptop brightness, joining a Wi-Fi network, and games from anywhere but Steam and Riot.
 - Not tried at all: touch screens, input method editors, games in exclusive full screen, ARM64.
 
 ## The code

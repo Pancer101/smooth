@@ -8,8 +8,10 @@ use smooth_core::config::*;
 use smooth_core::date::minutes;
 use smooth_core::i18n::{plural, tr};
 use smooth_core::release::Version;
+use smooth_core::shortcut::Clash;
 use smooth_core::usage::seats;
 use smooth_core::{rect, Rect};
+use smooth_platform::keys;
 use std::rc::Rc;
 
 pub const W: f32 = 880.0;
@@ -23,6 +25,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::General => (g::SETTINGS, tr("General")),
         Page::Look => (g::BRUSH, tr("Appearance")),
         Page::Bar => (g::APPS, tr("Bar")),
+        Page::Games => (g::GAME, tr("Games")),
         Page::Home => (g::HOME, tr("Home panel")),
         Page::Search => (g::SEARCH, tr("Start and search")),
         Page::Alerts => (g::BELL, tr("Notifications")),
@@ -184,10 +187,16 @@ impl List<'_, '_, '_> {
         self.ui.button(r.inset(0.0, 0.0), None, label, Kind::Normal, Act::Open(What::Menu(menu))).detail = title.into();
     }
     fn button(&mut self, title: &str, sub: &str, label: &str, act: Act) {
-        let w = self.ui.p.measure(label, 13.0, 600) + 32.0;
-        if let Some(q) = self.row(title, sub, w) {
-            self.ui.button(rect(q.right() - w, q.cy() - 16.0, w, 32.0), None, label, Kind::Normal, act).detail =
-                [title, sub].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect::<Vec<_>>().join(", ");
+        self.buttons(title, sub, vec![(label, act)]);
+    }
+    fn buttons(&mut self, title: &str, sub: &str, all: Vec<(&str, Act)>) {
+        let wide: Vec<f32> = all.iter().map(|b| self.ui.p.measure(b.0, 13.0, 600) + 32.0).collect();
+        let w = wide.iter().sum::<f32>() + 8.0 * (all.len() - 1) as f32;
+        let Some(q) = self.row(title, sub, w) else { return };
+        let mut r = rect(q.right() - w, q.cy() - 16.0, w, 32.0);
+        for ((label, act), w) in all.into_iter().zip(wide) {
+            self.ui.button(r.cut_left(w), None, label, Kind::Normal, act).detail = [title, sub].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect::<Vec<_>>().join(", ");
+            r.cut_left(8.0);
         }
     }
     fn field(&mut self, title: &str, sub: &str, f: Field, hint: &str) {
@@ -250,7 +259,6 @@ fn rows(l: &mut List, p: Page) {
             l.section("Windows");
             l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
             l.toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
-            l.toggle(tr("Step aside for games"), tr("Hides the bar in full-screen games. Win and Alt+Tab follow your shortcut settings"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
         }
         Page::Look => {
             l.section(tr("Glass"));
@@ -348,6 +356,39 @@ fn rows(l: &mut List, p: Page) {
                 l.button(&st.app_name(id), tr("Hidden from the bar"), tr("Show again"), Act::Set(Rc::new(move |c| c.bar.hidden_apps.retain(|x| *x != k))));
             }
         }
+        Page::Games => {
+            let look = cfg.games.look;
+            l.section(tr("Game panel"));
+            looks(l);
+            if look != GamesLook::Icons {
+                l.pick(
+                    tr("Size of the cards"),
+                    "",
+                    picks!(cfg.games.cards, games.cards; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger),
+                );
+            }
+            if matches!(look, GamesLook::Spotlight | GamesLook::Carousel) {
+                l.toggle(tr("Picture behind the cards"), tr("From the game that is chosen"), cfg.games.backdrop, |c| c.games.backdrop ^= true);
+                l.toggle(tr("Start with one click"), tr("Otherwise the first click only brings a game to the front"), cfg.games.one_click, |c| c.games.one_click ^= true);
+            }
+            l.pick(tr("Order"), tr("Favourites always come first"), picks!(cfg.games.by_name, games.by_name; tr("Recent") => false, tr("By name") => true));
+            if look != GamesLook::Icons {
+                l.toggle(tr("Name the shop"), "", cfg.games.shops, |c| c.games.shops ^= true);
+            }
+            l.button(tr("See how it looks"), "", tr("Open"), Act::Open(What::Games));
+            l.section(tr("How to open it"));
+            l.toggle(tr("Games on the bar"), tr("A button beside Start opens all your games"), cfg.games.button, |c| c.games.button ^= true);
+            shortcut(l);
+            l.section(tr("Your games"));
+            l.button(tr("Something is missing"), tr("Any program or shortcut can be a game"), tr("Add a game"), Act::AddGame);
+            l.button(tr("A picture is wrong or missing"), tr("Right-click the game to choose another one"), tr("Look again"), Act::FindGames);
+            for x in st.games.iter().filter(|x| cfg.games.hidden.contains(&x.id)) {
+                let id = x.id.clone();
+                l.button(&x.name, tr("Hidden from Games"), tr("Show again"), Act::Set(Rc::new(move |c| c.games.hidden.retain(|h| *h != id))));
+            }
+            l.section(tr("While you play"));
+            l.toggle(tr("Step aside for games"), tr("Hides the bar in full-screen games. Win and Alt+Tab follow your shortcut settings"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
+        }
         Page::Home => {
             l.section(tr("What the pill opens"));
             l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
@@ -427,8 +468,12 @@ fn rows(l: &mut List, p: Page) {
                 cfg.general.clips_key,
                 |c| c.general.clips_key ^= true,
             );
+            l.section(tr("Your games"));
+            shortcut(l);
             l.section(tr("All shortcuts"));
-            for (k, t) in [
+            let games = cfg.games.chord().map(|c| c.label(keys::sign).replace('+', " + "));
+            let games = games.as_deref().map(|k| (k, tr("Games")));
+            let all = [
                 ("Win", tr("Start and search")),
                 ("Win + 1…9", tr("Open or switch to an app on the bar")),
                 ("Win + Shift + 1…9", tr("New window of that app")),
@@ -440,7 +485,8 @@ fn rows(l: &mut List, p: Page) {
                 ("Alt + Tab", tr("Switch windows")),
                 ("Ctrl + ↵", tr("Open a result as administrator")),
                 ("Esc", tr("Close")),
-            ] {
+            ];
+            for (k, t) in all.into_iter().chain(games) {
                 if let Some(q) = l.row(t, "", 190.0) {
                     let w = l.ui.p.measure(k, 12.5, 600) + 20.0;
                     let r = rect(q.right() - w, q.cy() - 13.0, w, 26.0);
@@ -570,6 +616,96 @@ fn rows(l: &mut List, p: Page) {
 
 /// Limits from anywhere, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
+
+/// What to know before using a shortcut that somebody else has.
+pub fn warning(who: &Clash) -> String {
+    match who {
+        Clash::Never => tr("Windows keeps this one to itself").into(),
+        Clash::Windows("") => tr("Windows uses this one itself").into(),
+        Clash::Windows(what) => tr("Windows uses this one for: {}").replace("{}", tr(what)),
+        Clash::Programs => tr("Many programs use this one themselves").into(),
+        Clash::Writes(text) => tr("On your keyboard this writes {}").replace("{}", text),
+        Clash::Taken => tr("Windows or another program uses this one already").into(),
+    }
+}
+/// The keys that open the games: choosing them, and who else wants them.
+fn shortcut(l: &mut List) {
+    let st = l.ui.st;
+    let title = tr("Shortcut for your games");
+    if st.learning {
+        return l.button(tr("Press the keys…"), tr("Any key together with Win, Ctrl or Alt"), tr("Cancel"), Act::Learn(false));
+    }
+    if let Some((c, who)) = &st.clash {
+        // Two buttons at most, so that there is room to read why.
+        let go = if *who == Clash::Never { (tr("Choose"), Act::Learn(true)) } else { (tr("Use it anyway"), Act::Shortcut(Some(*c))) };
+        return l.buttons(&c.label(keys::sign), &warning(who), vec![go, (tr("Cancel"), Act::Learn(false))]);
+    }
+    match st.cfg.games.chord() {
+        Some(c) => {
+            let known = c.clash().map(|w| warning(&w)).unwrap_or(tr("Opens and closes them from anywhere").into());
+            l.buttons(title, &known, vec![(&c.label(keys::sign), Act::Learn(true)), (tr("Remove"), Act::Shortcut(None))]);
+        }
+        None => l.button(title, tr("Any key together with Win, Ctrl or Alt"), tr("Choose"), Act::Learn(true)),
+    }
+}
+
+/// Small drawings of what the games can be chosen from.
+fn looks(l: &mut List) {
+    let row = l.a.cut_top(132.0).inset(0.0, 3.0);
+    if l.dry {
+        return;
+    }
+    let (c, cur) = (l.ui.c, l.ui.st.cfg.games.look);
+    let all = [(GamesLook::Wall, tr("Wall")), (GamesLook::Spotlight, tr("Spotlight")), (GamesLook::Carousel, tr("Carousel")), (GamesLook::Icons, tr("Icons"))];
+    for ((look, name), r) in all.into_iter().zip(row.columns(4, 10.0)) {
+        let on = look == cur;
+        l.ui.p.fill(r, ROW_RADIUS, c.card);
+        if on {
+            l.ui.p.stroke(r, ROW_RADIUS, 2.0, c.accent);
+        }
+        let mut a = r.inset(14.0, 0.0);
+        l.ui.center(name, a.cut_bottom(36.0), 13.0, if on { 600 } else { 400 }, c.text);
+        a.cut_top(14.0);
+        let p = &*l.ui.p;
+        let (soft, strong) = (c.text.alpha(0.20), if on { c.accent } else { c.text.alpha(0.55) });
+        match look {
+            GamesLook::Wall => {
+                for (i, line) in [0.0, 1.0, 2.0].into_iter().enumerate() {
+                    let h = (a.h - 10.0) / 3.0;
+                    for (k, q) in rect(a.x, a.y + line * (h + 5.0), a.w, h).columns(3, 5.0).into_iter().enumerate() {
+                        let chosen = (i, k) == (1, 1);
+                        p.fill(if chosen { q.inset(-2.0, -2.0) } else { q }, 4.0, if chosen { strong } else { soft });
+                    }
+                }
+            }
+            GamesLook::Spotlight => {
+                p.fill(rect(a.x, a.y, a.w, a.h * 0.56), 6.0, soft);
+                p.fill(rect(a.x + 8.0, a.y + a.h * 0.28, a.w * 0.34, 7.0), 3.5, strong);
+                for (i, q) in rect(a.x, a.bottom() - a.h * 0.36, a.w, a.h * 0.36).columns(5, 5.0).into_iter().enumerate() {
+                    p.fill(q, 3.0, if i == 0 { strong } else { soft });
+                }
+            }
+            GamesLook::Carousel => {
+                for (dx, w, h) in [(0.40, 0.13, 0.52), (0.24, 0.17, 0.70)] {
+                    for side in [-1.0, 1.0] {
+                        let q = rect(a.cx() + dx * a.w * side - w * a.w / 2.0, a.cy() - h * a.h / 2.0, w * a.w, h * a.h);
+                        p.fill(q, 4.0, soft);
+                    }
+                }
+                p.fill(a.center(a.w * 0.26, a.h * 0.94), 5.0, strong);
+            }
+            GamesLook::Icons => {
+                for (i, line) in [0.0, 1.0].into_iter().enumerate() {
+                    for (k, q) in rect(a.x, a.y + line * a.h * 0.52, a.w, a.h * 0.48).columns(4, 4.0).into_iter().enumerate() {
+                        let s = q.w.min(q.h) * 0.8;
+                        p.fill(q.center(s, s), s * 0.3, if (i, k) == (0, 0) { strong } else { soft });
+                    }
+                }
+            }
+        }
+        l.ui.spot(r, name, ROW_RADIUS, Act::Set(Rc::new(move |c| c.games.look = look))).role = Role::Radio(on);
+    }
+}
 
 fn accent(l: &mut List) {
     let st = l.ui.st;

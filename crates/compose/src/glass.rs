@@ -14,7 +14,7 @@ use windows::core::*;
 use windows::Foundation::{IReference, PropertyValue, TimeSpan};
 use windows::Graphics::Effects::IGraphicsEffectSource;
 use windows::UI::Composition::*;
-use windows_numerics::{Vector2, Vector3};
+use windows_numerics::{Matrix4x4, Vector2, Vector3};
 
 pub fn ui_color(c: Color) -> windows::UI::Color {
     let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -194,6 +194,13 @@ impl Glass {
         self.backdrop.Parent()?.Children()?.InsertAbove(&v, &self.backdrop)?;
         self.frost.replace(Some(v));
         Ok(())
+    }
+    /// Without glass there is only what is in it.
+    pub fn bare(&self, on: bool) -> Result<()> {
+        for v in [&self.backdrop, &self.tint, &self.shadow] {
+            v.SetIsVisible(!on)?;
+        }
+        self.rim.SetIsVisible(!on)
     }
     /// A formula in which `g` is the shape.
     fn expr(&self, e: &HSTRING) -> Result<ExpressionAnimation> {
@@ -443,23 +450,36 @@ impl Glass {
 
 /// Run one number on a spring in the compositor, starting from where it is and how fast it moves.
 pub fn drive(c: &Compositor, props: &CompositionPropertySet, name: &HSTRING, a: &mut Animated, target: f32, spring: Option<Spring>, now: Instant) -> Result<()> {
+    if !run(c, props, name, a, target, spring, now)? {
+        props.InsertScalar(name, target)?;
+        put(props, name, target)?;
+    }
+    Ok(())
+}
+/// Whether there was any way to go.
+fn run(c: &Compositor, o: &impl Interface, name: &HSTRING, a: &mut Animated, target: f32, spring: Option<Spring>, now: Instant) -> Result<bool> {
     let from = a.value(now);
     let v = a.go(now, target, spring);
-    match spring {
-        Some(s) if !a.settled(now) => {
-            let x = c.CreateSpringScalarAnimation()?;
-            x.SetDampingRatio(s.zeta)?;
-            x.SetPeriod(span(s.period()))?;
-            x.SetInitialValue(&single(from)?)?;
-            x.SetInitialVelocity(v)?;
-            x.SetFinalValue(&single(target)?)?;
-            props.StartAnimation(name, &x)
-        }
-        _ => {
-            props.InsertScalar(name, target)?;
-            put(props, name, target)
+    let Some(s) = spring.filter(|_| !a.settled(now)) else { return Ok(false) };
+    let x = c.CreateSpringScalarAnimation()?;
+    x.SetDampingRatio(s.zeta)?;
+    x.SetPeriod(span(s.period()))?;
+    x.SetInitialValue(&single(from)?)?;
+    x.SetInitialVelocity(v)?;
+    x.SetFinalValue(&single(target)?)?;
+    o.cast::<CompositionObject>()?.StartAnimation(name, &x)?;
+    Ok(true)
+}
+/// Move a visual to a place from where it is, also when what it is in has just been put elsewhere.
+pub fn travel(v: &impl Interface, at: &mut [Animated; 2], to: (f32, f32), spring: Option<Spring>, now: Instant) -> Result<()> {
+    let v: Visual = v.cast()?;
+    let c = v.Compositor()?;
+    for (a, (name, to)) in at.iter_mut().zip([(h!("Offset.X"), to.0), (h!("Offset.Y"), to.1)]) {
+        if !run(&c, &v, name, a, to, spring, now)? {
+            put(&v, name, to)?;
         }
     }
+    Ok(())
 }
 
 pub fn fade(v: &impl Interface, from: Option<f32>, to: f32, time: Duration, delay: Duration) -> Result<()> {
@@ -480,6 +500,16 @@ pub fn fade(v: &impl Interface, from: Option<f32>, to: f32, time: Duration, dela
         a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
     }
     v.StartAnimation(h!("Opacity"), &a)
+}
+
+/// Look at what is in `v` from `far` in front of the point `at`, so that what is turned gets narrower to the back.
+/// `None`: straight on.
+pub fn perspective(v: &impl Interface, at: Option<(f32, f32)>, far: f32) -> Result<()> {
+    let mut m = Matrix4x4 { M11: 1.0, M22: 1.0, M33: 1.0, M44: 1.0, ..Default::default() };
+    if let Some((x, y)) = at {
+        (m.M31, m.M32, m.M34) = (-x / far, -y / far, -1.0 / far);
+    }
+    v.cast::<Visual>()?.SetTransformMatrix(m)
 }
 
 /// Both sides of a visual's size, each animated on its own: other movements touch only one of them.
