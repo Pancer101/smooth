@@ -367,6 +367,10 @@ impl<'a, 'p> Ui<'a, 'p> {
         match i {
             IconRef::Glyph(gl) => self.p.icon(*gl, r, r.h * 0.56, self.c.text),
             IconRef::App(k) | IconRef::File(k) => match self.st.icon(k) {
+                Some(b) if square_steam_icon(i, &b) => {
+                    let side = r.w.min(r.h);
+                    self.p.image(&b, r.center(side, side), side * 0.15, 1.0);
+                }
                 Some(b) => self.p.image_fit(&b, r, 1.0),
                 None => letter(self.p, &self.c, &self.st.app_name(k), r),
             },
@@ -416,6 +420,17 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
     }
 }
 
+/// Only round Steam artwork that fills all four corners. Keep the original silhouette otherwise.
+fn square_steam_icon(icon: &IconRef, b: &Bitmap) -> bool {
+    if !matches!(icon, IconRef::App(id) if id.starts_with("steam:")) || b.w != b.h || b.w == 0 {
+        return false;
+    }
+    let pixels = b.bgra.as_chunks::<4>().0;
+    let side = b.w as usize;
+    // Windows can return slightly translucent edge pixels when scaling an opaque ICO.
+    [0, side - 1, pixels.len() - side, pixels.len() - 1].into_iter().all(|i| pixels[i][3] >= 250)
+}
+
 /// `1,5 GB` style, short.
 pub fn bytes(n: u64) -> String {
     let n = n as f64;
@@ -427,4 +442,25 @@ pub fn bytes(n: u64) -> String {
     };
     let s = if v >= 100.0 || u == "KB" { format!("{v:.0}") } else { format!("{v:.1}") };
     format!("{} {}", if smooth_core::i18n::decimal_comma() { s.replace('.', ",") } else { s }, smooth_core::i18n::tr(u))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_square_steam_icons_with_opaque_corners_are_rounded() {
+        let game = IconRef::App("steam://rungameid/42".into());
+        let tile = Bitmap::new(4, 4, vec![255; 64]);
+        assert!(square_steam_icon(&game, &tile));
+        assert!(square_steam_icon(&game, &Bitmap::new(4, 4, vec![254; 64])));
+        assert!(!square_steam_icon(&IconRef::App("Notepad".into()), &tile));
+        assert!(!square_steam_icon(&IconRef::File("game.ico".into()), &tile));
+        assert!(!square_steam_icon(&game, &Bitmap::new(4, 3, vec![255; 48])));
+        for corner in [0, 3, 12, 15] {
+            let mut pixels = tile.bgra.clone();
+            pixels[corner * 4..corner * 4 + 4].fill(0);
+            assert!(!square_steam_icon(&game, &Bitmap::new(4, 4, pixels)));
+        }
+    }
 }
