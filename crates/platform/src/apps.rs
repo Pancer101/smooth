@@ -1,4 +1,6 @@
 //! Installed apps, their icons, and what is pinned to the Windows taskbar.
+pub mod start;
+
 use crate::image::{self, Pixels};
 use crate::util::{reg_bytes, reg_keys, reg_text, reg_u32, take};
 use crate::Post;

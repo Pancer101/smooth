@@ -16,6 +16,7 @@ pub mod release;
 pub mod removal;
 pub mod search;
 pub mod start;
+pub mod start_import;
 pub mod stash;
 pub mod store;
 pub mod tasks;

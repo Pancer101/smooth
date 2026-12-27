@@ -239,6 +239,17 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "welcome1" => What::Welcome(1),
         "welcome2" => What::Welcome(2),
         _ => match name.split_once('-') {
+            Some(("settings", "import")) => {
+                use smooth_core::start::Tile;
+                let mut pins = st.start_pins();
+                pins.group(&Tile::App(st.taskbar_pins[2].clone()), &Tile::App(st.taskbar_pins[1].clone()), tr("Apps"));
+                st.start_import = StartImport::Ready(pins);
+                What::Settings(Page::Search)
+            }
+            Some(("settings", "imported")) => {
+                st.start_undo = Some(None);
+                What::Settings(Page::Search)
+            }
             Some(("settings", p)) => What::Settings(page(p)?),
             Some(("widget", i)) => What::Widget(island(i)?),
             Some(("pill", mode)) => {

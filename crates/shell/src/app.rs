@@ -33,6 +33,9 @@ use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+#[cfg(test)]
+mod start_import_tests;
+
 /// Things that happen at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tick {
@@ -1030,6 +1033,13 @@ impl App {
                 st.icons.borrow_mut().insert(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
                 self.dirty |= topic::ICONS;
             }
+            Msg::StartLayout(request, pins) => {
+                // A cancelled export may finish after a new one has started.
+                if matches!(st.start_import, StartImport::Reading(id) if id == request) {
+                    st.start_import = pins.map_or(StartImport::Failed, StartImport::Ready);
+                    self.dirty |= topic::VIEW;
+                }
+            }
             Msg::Apps(v) => {
                 if st.apps == v {
                     return;
@@ -1669,6 +1679,9 @@ impl App {
             }
         }
         let fresh = self.panel() != Some(&what);
+        if fresh && self.panel() == Some(&What::Settings(Page::Search)) {
+            self.st.start_import = StartImport::Idle;
+        }
         let was = std::mem::take(&mut self.soft);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
         self.passing = None;
@@ -1775,6 +1788,9 @@ impl App {
         self.close_menu();
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
+        if p.what == What::Settings(Page::Search) {
+            self.st.start_import = StartImport::Idle;
+        }
         if p.what == What::Switcher {
             self.clear_switch();
         }
@@ -2197,6 +2213,10 @@ impl App {
         }
         if was.bar.pins != now.bar.pins || was.bar.hidden_apps != now.bar.hidden_apps {
             self.windows();
+        }
+        if was.bar.start_pins != now.bar.start_pins {
+            self.st.start_undo = None;
+            self.st.start_import = StartImport::Idle;
         }
         if was.bar.pins != now.bar.pins || was.bar.start_pins != now.bar.start_pins {
             crate::search::pins_changed(&mut self.st);

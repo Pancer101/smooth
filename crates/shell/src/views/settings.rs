@@ -100,7 +100,10 @@ impl List<'_, '_, '_> {
         self.card(title, sub, ctl).map(|r| r.inset(ROW_PAD, 0.0))
     }
     fn card(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
-        let r = self.a.cut_top(if sub.is_empty() { 50.0 } else { 62.0 }).inset(0.0, 3.0);
+        self.card_with_height(title, sub, ctl, 18.0)
+    }
+    fn card_with_height(&mut self, title: &str, sub: &str, ctl: f32, sub_h: f32) -> Option<Rect> {
+        let r = self.a.cut_top(if sub.is_empty() { 50.0 } else { 44.0 + sub_h }).inset(0.0, 3.0);
         if self.dry {
             return None;
         }
@@ -112,7 +115,12 @@ impl List<'_, '_, '_> {
             self.ui.text(title, rect(q.x, q.y, w, q.h), 13.5, 400, c.text);
         } else {
             self.ui.text(title, rect(q.x, q.y + 9.0, w, 20.0), 13.5, 400, c.text);
-            self.ui.text(sub, rect(q.x, q.y + 29.0, w, 18.0), 12.0, 400, c.faint);
+            let detail = rect(q.x, q.y + 29.0, w, sub_h);
+            if sub_h > 18.0 {
+                self.ui.para(sub, detail, 12.0, c.faint);
+            } else {
+                self.ui.text(sub, detail, 12.0, 400, c.faint);
+            }
         }
         Some(r)
     }
@@ -150,6 +158,19 @@ impl List<'_, '_, '_> {
         if let Some(q) = self.row(title, sub, w) {
             self.ui.button(rect(q.right() - w, q.cy() - 16.0, w, 32.0), None, label, Kind::Normal, act).detail =
                 [title, sub].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect::<Vec<_>>().join(", ");
+        }
+    }
+    /// Leave room for a translated explanation next to several actions.
+    fn buttons(&mut self, title: &str, sub: &str, actions: Vec<(&str, Act)>) {
+        let widths: Vec<_> = actions.iter().map(|(label, _)| self.ui.p.measure(label, 13.0, 600) + 32.0).collect();
+        let width = widths.iter().sum::<f32>() + 8.0 * widths.len().saturating_sub(1) as f32;
+        let room = (self.a.w - 2.0 * ROW_PAD - width - 14.0).max(1.0);
+        let height = self.ui.p.shared().measure(sub, 12.0, 400, Some(room)).1.ceil().max(18.0);
+        let Some(q) = self.card_with_height(title, sub, width, height) else { return };
+        let mut r = rect(q.right() - ROW_PAD - width, q.cy() - 16.0, width, 32.0);
+        for ((label, act), w) in actions.into_iter().zip(widths) {
+            self.ui.button(r.cut_left(w), None, label, Kind::Normal, act).detail = format!("{title}, {sub}");
+            r.cut_left(8.0);
         }
     }
     fn field(&mut self, title: &str, sub: &str, f: Field, hint: &str) {
@@ -308,6 +329,29 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Start"));
             l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
             l.toggle(tr("Show all apps"), tr("Without them only the pinned ones; search still finds everything"), cfg.search.all_apps, |c| c.search.all_apps ^= true);
+            let title = tr("Pins from Windows Start");
+            match &st.start_import {
+                StartImport::Reading(_) => l.button(title, tr("Reading pins…"), tr("Cancel"), Act::CancelStartImport),
+                StartImport::Ready(pins) => {
+                    use smooth_core::start_import::{count, Mode};
+                    let folders = pins.0.iter().filter(|p| matches!(p, smooth_core::start::Pin::Folder(_))).count();
+                    let found = format!("{}  ·  {}", plural(count(pins) as u64, "shortcut", "shortcuts"), plural(folders as u64, "folder", "folders"));
+                    l.buttons(
+                        &found,
+                        tr("Add missing apps or replace all Smooth pins."),
+                        vec![(tr("Cancel"), Act::CancelStartImport), (tr("Add"), Act::ApplyStart(Mode::Add)), (tr("Replace"), Act::ApplyStart(Mode::Replace))],
+                    );
+                }
+                StartImport::Idle | StartImport::Failed => {
+                    let sub = if matches!(st.start_import, StartImport::Failed) { tr("No pins could be imported. Your layout is unchanged.") } else { tr("Keeps folder names and shortcut order.") };
+                    let mut buttons = vec![];
+                    if st.start_undo.is_some() {
+                        buttons.push((tr("Undo import"), Act::UndoStartImport));
+                    }
+                    buttons.push((tr("Import"), Act::ImportStart));
+                    l.buttons(title, sub, buttons);
+                }
+            }
             l.section(tr("Good to know"));
             l.note(tr("Type a sum to calculate it, “timer 10” to start a timer, “yt”, “gh”, “wiki” or “maps” and a few words to search there."));
         }
