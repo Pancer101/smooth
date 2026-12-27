@@ -325,7 +325,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 What::Settings(Page::Games)
             }
             Some(("settings", "import")) => {
-                st.start_import = StartImport::Ready(st.start_pins());
+                use smooth_core::start::Tile;
+                let mut pins = st.start_pins();
+                pins.group(&Tile::App(st.taskbar_pins[2].clone()), &Tile::App(st.taskbar_pins[1].clone()), tr("Apps"));
+                st.start_import = StartImport::Ready(pins);
                 What::Settings(Page::Search)
             }
             Some(("settings", "imported")) => {

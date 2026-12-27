@@ -57,8 +57,11 @@ Drag a shortcut out onto Start to move it back. Click outside the folder to clos
 Right-click a folder and choose *Ungroup* to put all its apps back in *Pinned*.
 
 On Windows 11, choose *Settings → Start and search → Import* to read the pins from Windows Start once.
-Choose *Add* to keep your folders and add missing apps, or *Replace* to use the exported order.
-Windows can list apps from folders separately. You can undo the import on the same page until you
+Check the shortcut and folder counts before applying. Choose *Add* to keep your pins and add missing
+apps, or *Replace* to match Windows folder names and shortcut order. Smooth reads the pinned grid
+through Windows accessibility without opening Start. If the grid is unavailable or does not match
+the export, the preview shows zero folders and the shortcuts are listed individually.
+You can undo the import on the same page until you
 edit your pins or exit Smooth. Smooth never writes to Windows Start or keeps the menus in sync.
 
 **Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete or a right click to close.

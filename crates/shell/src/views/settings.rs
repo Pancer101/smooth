@@ -416,7 +416,8 @@ fn rows(l: &mut List, p: Page) {
                 StartImport::Reading(_) => l.button(title, tr("Reading pins…"), tr("Cancel"), Act::CancelStartImport),
                 StartImport::Ready(pins) => {
                     use smooth_core::start_import::{count, Mode};
-                    let found = format!("{} {}", tr("Found:"), count(pins));
+                    let folders = pins.0.iter().filter(|p| matches!(p, smooth_core::start::Pin::Folder(_))).count();
+                    let found = format!("{}  ·  {}", plural(count(pins) as u64, "shortcut", "shortcuts"), plural(folders as u64, "folder", "folders"));
                     l.buttons(
                         &found,
                         tr("Add missing apps or replace all Smooth pins."),
@@ -424,8 +425,7 @@ fn rows(l: &mut List, p: Page) {
                     );
                 }
                 StartImport::Idle | StartImport::Failed => {
-                    let sub =
-                        if matches!(st.start_import, StartImport::Failed) { tr("No pins could be imported. Your layout is unchanged.") } else { tr("Windows may list apps in folders separately.") };
+                    let sub = if matches!(st.start_import, StartImport::Failed) { tr("No pins could be imported. Your layout is unchanged.") } else { tr("Keeps folder names and shortcut order.") };
                     let mut buttons = vec![];
                     if st.start_undo.is_some() {
                         buttons.push((tr("Undo import"), Act::UndoStartImport));

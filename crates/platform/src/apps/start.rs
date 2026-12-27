@@ -1,14 +1,57 @@
 //! A one-shot export of the current user's Windows 11 Start menu.
 use super::{dropped_pin, installed, item, steam, App, STEAM};
 use smooth_core::start::StartPins;
-use smooth_core::start_import::{layout, Entry};
+use smooth_core::start_import::{layout, Entry, GridItem};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-use windows::core::{GUID, HSTRING};
+use windows::core::{w, GUID, HSTRING};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId};
+
+fn start_window() -> Option<HWND> {
+    let mut previous = None;
+    loop {
+        let window = unsafe { FindWindowExW(None, previous, w!("Windows.UI.Core.CoreWindow"), None) }.ok()?;
+        previous = Some(window);
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+        if crate::util::process_path(pid).is_some_and(|path| crate::util::file_stem(&path).eq_ignore_ascii_case("StartMenuExperienceHost")) {
+            return Some(window);
+        }
+    }
+}
+
+/// Windows exposes the pinned grid even when Start is off screen. Read its labels
+/// in one batch without opening Start, invoking a tile, or taking keyboard focus.
+fn pinned_grid() -> Option<Vec<GridItem>> {
+    let window = start_window()?;
+    unsafe {
+        let ui: IUIAutomation2 = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
+        ui.SetConnectionTimeout(1500).ok()?;
+        ui.SetTransactionTimeout(2500).ok()?;
+        let start = ui.ElementFromHandle(window).ok()?;
+        let by_id = ui.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from("PinnedList")).ok()?;
+        let list = start.FindFirst(TreeScope_Descendants, &by_id).ok()?;
+        let tile = ui.CreatePropertyCondition(UIA_ClassNamePropertyId, &VARIANT::from("GridViewItem")).ok()?;
+        let cache = ui.CreateCacheRequest().ok()?;
+        cache.AddProperty(UIA_AutomationIdPropertyId).ok()?;
+        cache.AddProperty(UIA_NamePropertyId).ok()?;
+        let tiles = list.FindAllBuildCache(TreeScope_Children, &tile, &cache).ok()?;
+        (0..tiles.Length().ok()?)
+            .map(|i| {
+                let tile = tiles.GetElement(i).ok()?;
+                Some(GridItem { automation_id: tile.CachedAutomationId().ok()?.to_string(), label: tile.CachedName().ok()?.to_string() })
+            })
+            .collect()
+    }
+}
 
 fn export() -> Option<String> {
     let shell = PathBuf::from(std::env::var_os("SystemRoot")?).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
@@ -100,12 +143,46 @@ pub fn read(apps: &[App], unnamed: &str) -> Option<StartPins> {
     } else {
         apps
     };
-    layout(&json, unnamed, |entry| resolve(entry, apps))
+    let grid = pinned_grid().unwrap_or_default();
+    layout(&json, &grid, unnamed, |entry| resolve(entry, apps))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires Windows 11 with folders pinned in Start"]
+    fn windows_folders() {
+        use smooth_core::start::Pin;
+        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
+        let grid = pinned_grid().expect("Windows Start is not available");
+        let expected = grid.iter().filter(|t| t.automation_id.is_empty()).count();
+        eprintln!("Windows grid: {} tiles, {expected} folders", grid.len());
+        assert!(expected > 0);
+        let json = export().unwrap();
+        let apps: Vec<_> = installed().into_iter().chain(steam()).collect();
+        let flat = layout(&json, &[], "Folder", |entry| resolve(entry, &apps)).unwrap();
+        let result = layout(&json, &grid, "Folder", |entry| resolve(entry, &apps)).unwrap();
+        let mut order = vec![];
+        let mut folders = 0;
+        for (index, pin) in result.0.iter().enumerate() {
+            match pin {
+                Pin::App(id) => order.push(Pin::App(id.clone())),
+                Pin::Folder(f) => {
+                    folders += 1;
+                    assert!(grid[index].label.starts_with(&f.name));
+                    order.extend(f.apps.iter().cloned().map(Pin::App));
+                }
+            }
+        }
+        eprintln!("Imported {} pins in {} tiles including {folders} folders", order.len(), result.0.len());
+        assert_eq!(folders, expected);
+        assert_eq!(result.0.len(), grid.len());
+        assert!(order == flat.0, "import changed the shortcut order");
+        unsafe { CoUninitialize() };
+    }
 
     #[test]
     fn recognises_steam_game_links_only() {
