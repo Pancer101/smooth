@@ -56,6 +56,9 @@ pub enum Place {
     Body(usize),
 }
 
+/// Leave four units around the icon for the folder's shadow.
+const DRAG_SIZE: f32 = views::start::ICON_SIZE + 8.0;
+
 /// One small layer follows the pointer without repainting the grid. Losing capture drops it too.
 pub struct DragIcon {
     host: ContainerVisual,
@@ -68,7 +71,8 @@ impl DragIcon {
     }
 
     pub fn move_to(&self, x: f32, y: f32, scale: f32) {
-        let _ = self.layer.visual.SetOffset(Vector3 { X: ((x - 20.0) * scale).round(), Y: ((y - 30.0) * scale).round(), Z: 0.0 });
+        let half = DRAG_SIZE / 2.0;
+        let _ = self.layer.visual.SetOffset(Vector3 { X: ((x - half) * scale).round(), Y: ((y - half - 10.0) * scale).round(), Z: 0.0 });
     }
 }
 
@@ -688,7 +692,7 @@ impl Page {
 
     pub fn drag_icon(&self, cx: &Cx, tile: &smooth_core::start::Tile) -> Result<DragIcon> {
         let layer = cx.gfx.layer()?;
-        layer.paint(40.0, 40.0, cx.scale, |p| views::start::drag_icon(&Ui::new(p, cx.st, cx.ctx), tile))?;
+        layer.paint(DRAG_SIZE, DRAG_SIZE, cx.scale, |p| views::start::drag_icon(&Ui::new(p, cx.st, cx.ctx), tile))?;
         layer.visual.SetOpacity(0.85)?;
         self.above.Children()?.InsertAtTop(&layer.visual)?;
         Ok(DragIcon { host: self.above.clone(), layer })
@@ -915,7 +919,7 @@ impl Surface {
         let body = self.page.body.as_ref()?;
         let index = body.out.spots.iter().position(|s| matches!(s.act, Act::StartTile(Tile::Folder(f)) if f == id))?;
         let icon = views::start::tile_icon(self.page.place(Place::Body(index))?);
-        self.page.in_view(icon).then(|| Shape { rect: px(icon.offset(self.rect.x, self.rect.y), scale), radius: 7.0 * scale })
+        self.page.in_view(icon).then(|| Shape { rect: px(icon.offset(self.rect.x, self.rect.y), scale), radius: views::start::FOLDER_RADIUS * scale })
     }
     pub fn unfold(&self, cx: &Cx, icon: Option<Shape>) -> Result<()> {
         if self.glass.leaving() {

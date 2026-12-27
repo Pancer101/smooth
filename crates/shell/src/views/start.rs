@@ -1,6 +1,7 @@
 //! Start and search are one panel: typing turns the first into the second.
 use crate::state::*;
 use crate::ui::*;
+use smooth_core::color::{rgb, Color};
 use smooth_core::i18n::tr;
 use smooth_core::start::Tile;
 use smooth_core::{rect, Rect};
@@ -8,6 +9,8 @@ use smooth_core::{rect, Rect};
 const PAD: f32 = 18.0;
 const COLS: usize = 6;
 const TILE: f32 = 92.0;
+pub const ICON_SIZE: f32 = 40.0;
+pub const FOLDER_RADIUS: f32 = 11.5;
 const HEADER: f32 = 30.0;
 const FOLDER_COLS: usize = 4;
 pub const ROWS: usize = 7;
@@ -92,18 +95,46 @@ fn app_icon(ui: &Ui, r: Rect, id: &str) {
     ui.picture(&IconRef::App(key.into()), r);
 }
 
-fn folder_icon<'a>(ui: &Ui, r: Rect, apps: impl Iterator<Item = &'a str>) {
-    let (x, y) = (r.x, r.y);
-    ui.p.fill(rect(x, y, 19.0, 16.0), 5.0, ui.c.accent);
-    ui.p.fill(rect(x, y + 4.0, 40.0, 36.0), 7.0, ui.c.accent);
-    for (i, id) in apps.take(4).enumerate() {
-        let q = rect(x + 5.0 + (i % 2) as f32 * 16.0, y + 7.0 + (i / 2) as f32 * 16.0, 14.0, 14.0);
-        app_icon(ui, q, id);
+/// Centre incomplete rows and let a single row use slightly larger icons.
+fn miniature(r: Rect, count: usize, i: usize) -> Rect {
+    let size = if count <= 2 { 16.0 } else { 14.0 };
+    let x = match (count, i) {
+        (1, _) | (3, 2) => 0.0,
+        (_, 0 | 2) => -8.0,
+        _ => 8.0,
+    };
+    let y = if count <= 2 {
+        0.0
+    } else if i < 2 {
+        -8.0
+    } else {
+        8.0
+    };
+    r.center(size, size).offset(x, y)
+}
+
+fn folder_icon<'a>(ui: &Ui, r: Rect, apps: impl Iterator<Item = &'a str> + Clone) {
+    if !ui.p.sees(r.inset(-4.0, -4.0)) {
+        return;
+    }
+    let (shadow, top, bottom, rim) = if ui.c.dark { (0.24, Color::WHITE.alpha(0.33), rgb(0xb9c9ec).alpha(0.18), 0.26) } else { (0.115, Color::WHITE.alpha(0.90), rgb(0xfafcff).alpha(0.46), 0.84) };
+    for i in (0..5).rev() {
+        let spread = i as f32 * 0.42;
+        let shade = rgb(0x02091b).alpha(shadow * (5 - i) as f32 / 15.0);
+        ui.p.fill(r.inset(-spread, -spread).offset(0.0, 1.35), FOLDER_RADIUS + spread, shade);
+    }
+    ui.p.fill_gradient(r, FOLDER_RADIUS, &[(0.0, top), (1.0, bottom)], false);
+    ui.p.stroke(r, FOLDER_RADIUS, 0.9, Color::WHITE.alpha(rim));
+    ui.p.stroke(r.inset(1.0, 1.0), FOLDER_RADIUS - 1.0, 0.5, Color::WHITE.alpha(0.08));
+    let preview = apps.take(4);
+    let count = preview.clone().count();
+    for (i, id) in preview.enumerate() {
+        app_icon(ui, miniature(r, count, i), id);
     }
 }
 
 pub fn drag_icon(ui: &Ui, tile: &Tile) {
-    let r = ui.p.area();
+    let r = ui.p.area().center(ICON_SIZE, ICON_SIZE);
     match tile {
         Tile::App(id) => app_icon(ui, r, id),
         Tile::Folder(id) => {
@@ -150,7 +181,7 @@ pub fn folder_body(ui: &mut Ui) {
 
 /// The icon inside the shortcut's clickable area, also the origin of a folder opening.
 pub fn tile_icon(spot: Rect) -> Rect {
-    rect(spot.cx() - 20.0, spot.y + 12.0, 40.0, 40.0)
+    rect(spot.cx() - ICON_SIZE / 2.0, spot.y + 12.0, ICON_SIZE, ICON_SIZE)
 }
 
 fn tile_name(ui: &Ui, r: Rect, name: &str) {
@@ -328,5 +359,28 @@ fn results(ui: &mut Ui, mut a: Rect) {
         ui.p.icon(*gl, r.cut_left(18.0), 14.0, if bad { c.bad } else { c.dim });
         r.cut_left(10.0);
         ui.text(l, r, 13.0, 400, if bad { c.bad } else { c.text });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_previews_centre_each_row_inside_the_tile() {
+        let r = rect(31.5, 72.0, ICON_SIZE, ICON_SIZE);
+        for count in 1..=4 {
+            let icons: Vec<_> = (0..count).map(|i| miniature(r, count, i)).collect();
+            for row in icons.chunks(2) {
+                assert_eq!((row[0].x + row.last().unwrap().right()) / 2.0, r.cx());
+                if row.len() == 2 {
+                    assert!(row[0].right() <= row[1].x);
+                }
+            }
+            assert_eq!((icons[0].y + icons.last().unwrap().bottom()) / 2.0, r.cy());
+            if count > 2 {
+                assert!(icons[0].bottom() < icons[2].y);
+            }
+        }
     }
 }
