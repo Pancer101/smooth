@@ -210,9 +210,9 @@ mod tests {
         pins_changed(&mut st);
         assert!(can(&st, false) && !can(&st, true));
         let pins = st.cfg.bar.start_pins.as_mut().unwrap();
-        let folder = pins.new_folder("Tools");
         use smooth_core::start::Tile;
-        pins.drop_on(None, &Tile::App("notepad".into()), &Tile::Folder(folder));
+        pins.set_pin("notion", true);
+        pins.group(&Tile::App("notepad".into()), &Tile::App("notion".into()), "Tools");
         pins_changed(&mut st);
         assert!(can(&st, false) && !can(&st, true));
         st.cfg.bar.start_pins.as_mut().unwrap().set_pin("notepad", false);

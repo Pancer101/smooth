@@ -88,9 +88,11 @@ impl App {
             Act::StartTile(Tile::App(id)) => self.launch(id, false),
             Act::StartTile(Tile::Folder(id)) => self.show_folder(Some(id)),
             Act::BackToPins => self.show_folder(None),
+            Act::CancelRename => self.show_folder(self.st.start_folder),
             Act::EditFolder(id) => {
-                self.show_folder(id);
-                let mut name = TextBox::new(self.st.start_folder().map_or(tr("New folder"), |f| &f.name));
+                self.show_folder(Some(id));
+                let Some(f) = self.st.start_folder() else { return };
+                let mut name = TextBox::new(&f.name);
                 name.select_all();
                 self.st.drafts.insert(Field::FolderName, name);
                 self.set_field(Some(Field::FolderName));
@@ -547,8 +549,10 @@ impl App {
 
     pub fn show_folder(&mut self, id: Option<u32>) {
         self.show_focus(None);
-        self.set_field(Some(Field::Search));
+        self.set_field(id.is_none().then_some(Field::Search));
         self.st.start_folder = id;
+        self.shown.tip = None;
+        self.cancel(Tick::Tip);
         self.dirty |= topic::VIEW;
     }
 
@@ -565,14 +569,14 @@ impl App {
                 if text.is_empty() {
                     return;
                 }
-                let mut pins = self.st.start_pins();
                 if let Some(id) = self.st.start_folder {
-                    pins.rename(id, &text);
-                } else {
-                    pins.new_folder(&text);
+                    self.set(|c| {
+                        if let Some(pins) = &mut c.bar.start_pins {
+                            pins.rename(id, &text);
+                        }
+                    });
+                    self.show_folder(Some(id));
                 }
-                self.set(|c| c.bar.start_pins = Some(pins));
-                self.show_folder(self.st.start_folder);
             }
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();

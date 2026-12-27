@@ -81,11 +81,9 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             }
             v
         }
-        Menu::StartFolder(id) => vec![
-            i(g::FOLDER, tr("Open folder"), Act::StartTile(smooth_core::start::Tile::Folder(*id))),
-            i(g::EDIT, tr("Rename"), Act::EditFolder(Some(*id))),
-            i(g::APPS, tr("Ungroup"), Act::Ungroup(*id)),
-        ],
+        Menu::StartFolder(id) => {
+            vec![i(g::FOLDER, tr("Open folder"), Act::StartTile(smooth_core::start::Tile::Folder(*id))), i(g::EDIT, tr("Rename"), Act::EditFolder(*id)), i(g::APPS, tr("Ungroup"), Act::Ungroup(*id))]
+        }
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.
             let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false };

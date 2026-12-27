@@ -9,6 +9,7 @@ use smooth_compose::play;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
 use smooth_core::config::Edge;
+use smooth_core::start::{Target, Tile, Zone};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Spring};
 use std::collections::{BTreeMap, HashMap};
@@ -62,6 +63,10 @@ pub struct DragIcon {
 }
 
 impl DragIcon {
+    pub fn grouping(&self, on: bool, motion: Motion) {
+        let _ = fade(&self.layer.visual, None, if on { 0.0 } else { 0.85 }, motion.content_in(), Duration::ZERO);
+    }
+
     pub fn move_to(&self, x: f32, y: f32, scale: f32) {
         let _ = self.layer.visual.SetOffset(Vector3 { X: ((x - 20.0) * scale).round(), Y: ((y - 30.0) * scale).round(), Z: 0.0 });
     }
@@ -78,6 +83,8 @@ struct Body {
     clip: ContainerVisual,
     scroller: ContainerVisual,
     strips: BTreeMap<i32, Layer>,
+    /// Only during a drag. The tile and its label travel together in the scroller.
+    pins: HashMap<Tile, (Layer, Rect, bool)>,
     hover: Frame,
     ring: Option<Frame>,
     focus: Option<Frame>,
@@ -107,7 +114,7 @@ impl Body {
         thumb.SetOpacity(0.0)?;
         clip.Children()?.InsertAtTop(&thumb)?;
         host.Children()?.InsertAtTop(&clip)?;
-        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default() })
+        Ok(Body { clip, scroller, strips: BTreeMap::new(), pins: HashMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default() })
     }
     fn paint(&mut self, cx: &Cx, w: &What, again: bool) -> Result<()> {
         let k = cx.scale;
@@ -150,6 +157,9 @@ impl Body {
                 kids.InsertAtBottom(&l.visual)?;
             }
         }
+        if !self.pins.is_empty() || !self.out.pin_cells.is_empty() && cx.st.pin_drag.is_some() {
+            self.moving_pins(cx, w)?;
+        }
         match self.out.ring {
             Some((r, q)) => {
                 if self.ring.is_none() {
@@ -181,6 +191,55 @@ impl Body {
         }
         Ok(())
     }
+    fn moving_pins(&mut self, cx: &Cx, w: &What) -> Result<()> {
+        let kids = self.scroller.Children()?;
+        let mut old = std::mem::take(&mut self.pins);
+        if let Some(d) = cx.st.pin_drag.as_ref().filter(|d| d.folder.is_some() == (*w == What::StartFolder)) {
+            for (i, tile) in d.tiles.iter().enumerate() {
+                if i == d.from {
+                    continue;
+                }
+                let Some(&cell) = self.out.pin_cells.get(d.position(i)) else { continue };
+                if cell.bottom() < self.scroll - cell.h || cell.y > self.scroll + self.area.h + cell.h {
+                    continue;
+                }
+                let r = px(cell, cx.scale);
+                let group = d.target == Target::Group(i);
+                let previous = old.remove(tile);
+                let fresh = previous.is_none();
+                let (layer, prev, was_group) = match previous {
+                    Some(l) => l,
+                    None => {
+                        let l = cx.gfx.layer()?;
+                        kids.InsertAtTop(&l.visual)?;
+                        let start = px(self.out.pin_cells.get(i).copied().unwrap_or(cell), cx.scale);
+                        glide(&l.visual, start.x, start.y, None)?;
+                        l.visual.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: r.h / 2.0, Z: 0.0 })?;
+                        (l, start, false)
+                    }
+                };
+                if fresh || was_group != group || layer.stale() || prev.w != r.w || prev.h != r.h {
+                    layer.paint(cell.w, cell.h, cx.scale, |p| {
+                        let ui = Ui::new(p, cx.st, cx.ctx);
+                        views::start::paint_tile(&ui, ui.p.area(), tile, d.preview(i));
+                    })?;
+                }
+                if prev != r {
+                    glide(&layer.visual, r.x, r.y, cx.motion.follow())?;
+                }
+                if group && !was_group {
+                    scale(&layer.visual, Some(0.62), 1.0, cx.motion.bounce(), Duration::ZERO)?;
+                    fade(&layer.visual, Some(0.45), 1.0, cx.motion.content_in(), Duration::ZERO)?;
+                }
+                self.pins.insert(tile.clone(), (layer, r, group));
+            }
+        }
+        for (layer, ..) in old.into_values() {
+            kids.Remove(&layer.visual)?;
+        }
+        Ok(())
+    }
+
     /// Scroll no further than it takes to see all of `r`.
     fn show(&mut self, cx: &Cx, w: &What, r: Rect) -> Result<()> {
         let spring = cx.motion.follow().map(|s| Spring::new(s.omega, 1.0));
@@ -652,6 +711,13 @@ impl Page {
         }
         self.out.spots.iter().rposition(|s| s.r.contains(x, y)).map(Place::Chrome)
     }
+    /// Grid position including the gutters, in the same coordinates as the painted cells.
+    pub fn pin_cell(&self, x: f32, y: f32) -> Option<Zone> {
+        let b = self.body.as_ref().filter(|b| b.area.contains(x, y))?;
+        let (x, y) = (x - b.area.x, y - b.area.y + b.scroll);
+        let (i, r) = b.out.pin_cells.iter().enumerate().find(|(_, r)| r.contains(x, y))?;
+        Some(Zone::at(i, (x - r.x) / r.w, (y - r.y) / r.h))
+    }
     pub fn spot(&self, p: Place) -> Option<&Spot> {
         match p {
             Place::Chrome(i) => self.out.spots.get(i),
@@ -819,7 +885,7 @@ impl Surface {
     /// `anchor`: the point that stays while the glass grows.
     pub fn new(cx: &Cx, style: &GlassStyle, overlay: (f32, f32), what: &What, r: Rect, anchor: (f32, f32)) -> Result<Surface> {
         let glass = Glass::new(cx.gfx, overlay)?;
-        if matches!(what, What::Menu(_)) {
+        if matches!(what, What::Menu(_) | What::StartFolder) {
             glass.over()?;
         }
         glass.style(style, &cx.st.pal)?;

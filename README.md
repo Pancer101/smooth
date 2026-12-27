@@ -49,9 +49,11 @@ closer look and draw on it. If you do nothing, it goes away by itself, and is in
 of their own (`timer 10`, `yt lo-fi`, `gh rust`), and the web. A right click on an app pins it, runs it as administrator, shows where
 its file is, or uninstalls it.
 
-In *Pinned*, drag one icon onto another to swap them. Select *New folder*, type a name and press Enter.
-Drag pinned apps onto the folder to add them. Inside, drag an app onto *Back* to move it out.
-Right-click a folder to rename it or choose *Ungroup* to put its apps back in *Pinned*.
+In *Pinned*, drag a shortcut between two others. They slide aside to make room.
+To create a folder, hold a shortcut over another until the folder appears, then release.
+Drop more shortcuts onto the folder to add them. Open it and click its name to rename it.
+Drag a shortcut out onto Start to move it back. Click outside the folder or press Esc to close it.
+Right-click a folder and choose *Ungroup* to put all its apps back in *Pinned*.
 
 **Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete to close.
 

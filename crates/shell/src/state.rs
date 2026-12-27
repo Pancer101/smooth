@@ -27,6 +27,7 @@ pub enum What {
     Island(Island),
     Home,
     Start,
+    StartFolder,
     Code,
     /// What was copied, to choose from.
     Clips,
@@ -168,7 +169,8 @@ pub enum Act {
     StartPin(String, bool),
     StartTile(Tile),
     BackToPins,
-    EditFolder(Option<u32>),
+    EditFolder(u32),
+    CancelRename,
     Ungroup(u32),
     MoveOut(u32, String),
     Uninstall(String),
@@ -430,6 +432,7 @@ pub struct State {
     pub field: Option<Field>,
     pub results: Vec<Hit>,
     pub start_folder: Option<u32>,
+    pub pin_drag: Option<smooth_core::start::Drag>,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
     pub sort: Sort,
@@ -514,6 +517,7 @@ impl State {
             field: None,
             results: vec![],
             start_folder: None,
+            pin_drag: None,
             clips: vec![],
             sort: Sort::All,
             selected: 0,

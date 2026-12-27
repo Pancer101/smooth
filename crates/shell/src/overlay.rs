@@ -411,6 +411,7 @@ impl Overlay {
             let s = views::size(st, &sh, cx.ctx, &p.what);
             match &p.what {
                 w if in_the_middle(w) => layout::middle(cx.ctx, s),
+                What::StartFolder => p.from.center(s.0, s.1),
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
                 // Magnified apps reach above the bar.
                 What::Tip(_) => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
@@ -418,7 +419,13 @@ impl Overlay {
                 _ => layout::above(st, cx.ctx, p.from, s, 10.0),
             }
         };
-        let slots = [(&mut self.pop, floating(&panel, false), edge), (&mut self.sheet, floating(&panel, true), (0.5, 0.5)), (&mut self.menu, menu, (0.0, 0.0)), (&mut self.tip, tip, edge)];
+        // Start itself stays in the bar or the popover. Its folder gets the sheet above it.
+        let mut sheet = floating(&panel, true);
+        if let Some(p) = panel.as_ref().filter(|p| p.what == What::Start && st.start_folder().is_some()) {
+            let from = grown.and_then(|(i, _)| self.island(i)).unwrap_or_else(|| rect_of(p));
+            sheet = Some(Panel { what: What::StartFolder, monitor: p.monitor, from });
+        }
+        let slots = [(&mut self.pop, floating(&panel, false), edge), (&mut self.sheet, sheet, (0.5, 0.5)), (&mut self.menu, menu, (0.0, 0.0)), (&mut self.tip, tip, edge)];
         for (slot, want, anchor) in slots {
             match (slot.as_mut(), want) {
                 (Some(s), Some(p)) => {
