@@ -6,8 +6,10 @@ use smooth_core::config::{Agents, AppsOn, Config, Island};
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
+use smooth_core::games::Game;
 use smooth_core::ics::Event;
 use smooth_core::release::{Release, Version};
+use smooth_core::shortcut::{Chord, Clash};
 use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::Task;
@@ -26,6 +28,7 @@ pub enum What {
     Island(Island),
     Home,
     Start,
+    Games,
     Code,
     /// What was copied, to choose from.
     Clips,
@@ -61,6 +64,7 @@ pub enum Quick {
 pub enum Menu {
     App(String),
     StartApp(String),
+    Game(String),
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
@@ -78,6 +82,7 @@ pub enum Page {
     General,
     Look,
     Bar,
+    Games,
     Home,
     Search,
     Alerts,
@@ -88,7 +93,7 @@ pub enum Page {
     About,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 12] = [Page::General, Page::Look, Page::Bar, Page::Games, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -116,6 +121,8 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+    /// The search in the games.
+    Games,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -158,6 +165,21 @@ pub enum Act {
     App(String),
     Windows(String),
     Launch(String),
+    /// Start a game.
+    Play(String),
+    /// Bring this one of the games to the front, or start it if it is there.
+    Game(usize),
+    /// Choose a program to list with the games.
+    AddGame,
+    /// Choose a picture for a game, or go back to that of its shop.
+    ChoosePicture(String),
+    ResetPicture(String),
+    /// Look for the games and all their pictures again.
+    FindGames,
+    /// Wait for the keys of a shortcut, or no longer.
+    Learn(bool),
+    /// The shortcut for the games.
+    Shortcut(Option<Chord>),
     Admin(String),
     NewWindow(String),
     Pin(String),
@@ -356,6 +378,15 @@ pub struct State {
     pub user: String,
 
     pub apps: Vec<os::apps::App>,
+    pub games: Vec<Game>,
+    /// The first game in view, or the first row of them.
+    pub games_from: usize,
+    /// The colours of games, by the key of the picture they are from.
+    pub tints: RefCell<HashMap<String, Color>>,
+    /// The next keys pressed are to be the shortcut for the games.
+    pub learning: bool,
+    /// The one that was pressed, if somebody else uses it.
+    pub clash: Option<(Chord, Clash)>,
     pub wins: Vec<os::wins::Win>,
     /// Window → app id.
     pub owner: HashMap<isize, String>,
@@ -369,6 +400,8 @@ pub struct State {
     pub shortcuts: Vec<smooth_core::tasks::Shortcut>,
     pub icons: RefCell<HashMap<String, Option<Rc<Bitmap>>>>,
     pub wanted: RefCell<HashSet<String>>,
+    /// Pictures that were looked for in vain.
+    pub failed: RefCell<HashSet<String>>,
 
     pub track: Option<os::media::Track>,
     pub players: Vec<os::media::Player>,
@@ -448,6 +481,11 @@ impl State {
             now,
             user: String::new(),
             apps: vec![],
+            games: vec![],
+            games_from: 0,
+            tints: Default::default(),
+            learning: false,
+            clash: None,
             wins: vec![],
             owner: Default::default(),
             names: Default::default(),
@@ -460,6 +498,7 @@ impl State {
             shortcuts: vec![],
             icons: Default::default(),
             wanted: Default::default(),
+            failed: Default::default(),
             track: None,
             players: vec![],
             cover: None,
@@ -565,6 +604,29 @@ impl State {
     }
     pub fn app(&self, id: &str) -> Option<&os::apps::App> {
         self.apps.iter().find(|a| a.id == id)
+    }
+    pub fn game(&self, id: &str) -> Option<&Game> {
+        self.games.iter().find(|g| g.id == id)
+    }
+    /// The first of these pictures that can be shown, and its key. The picture is missing while it is on the way.
+    pub fn first(&self, keys: impl IntoIterator<Item = String>) -> Option<(String, Option<Rc<Bitmap>>)> {
+        keys.into_iter().find_map(|k| {
+            let b = self.icon(&k);
+            (b.is_some() || !self.failed.borrow().contains(&k)).then_some((k, b))
+        })
+    }
+    /// The colour of a picture, once it is there.
+    pub fn tint(&self, key: &str) -> Option<Color> {
+        if let Some(c) = self.tints.borrow().get(key) {
+            return Some(*c);
+        }
+        let c = self.icon(key)?.colour().unwrap_or(smooth_core::color::rgb(0x8a8f9c));
+        self.tints.borrow_mut().insert(key.into(), c);
+        Some(c)
+    }
+    /// The windows of a game. Many are started by something else, so the folder counts.
+    pub fn game_windows(&self, g: &Game) -> Vec<&os::wins::Win> {
+        self.wins.iter().filter(|w| self.owner.get(&w.hwnd) == Some(&g.id) || g.owns(&w.exe)).collect()
     }
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)

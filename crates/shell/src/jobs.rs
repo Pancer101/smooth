@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -44,6 +45,11 @@ pub enum Msg {
     /// The id and the name of an app that is gone, or what went wrong.
     Uninstalled(String, String, Result<(), String>),
     Apps(Vec<os::apps::App>),
+    Games(Vec<smooth_core::games::Game>),
+    /// The name of a game that Windows could not start.
+    NotStarted(String),
+    /// Something to list with the games.
+    AddGame(String),
     /// Installed apps changed on this computer.
     AppsChanged,
     /// What is pinned to the Windows taskbar.
@@ -67,6 +73,8 @@ pub enum Msg {
     Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
     Wallpapers(Vec<String>),
     ChosenIcon(String, String),
+    /// The same for the card of a game, and whether it can be read.
+    ChosenPicture(String, String, bool),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
 }
@@ -247,6 +255,26 @@ pub fn apps(link: &Link) {
         // A newer scan has started in the meantime.
         if APPS.load(SeqCst) == turn {
             link.send(Msg::Apps(v));
+        }
+    });
+}
+static GAMES: AtomicU64 = AtomicU64::new(0);
+/// Look for games. `own`: what the user added.
+pub fn games(link: &Link, apps: Vec<os::apps::App>, own: Vec<String>) {
+    let link = link.clone();
+    let turn = GAMES.fetch_add(1, SeqCst) + 1;
+    thread("games", move || {
+        let v = os::games::all(&apps, &own);
+        if GAMES.load(SeqCst) == turn {
+            link.send(Msg::Games(v));
+        }
+    });
+}
+pub fn choose_game(link: &Link) {
+    let link = link.clone();
+    thread("game", move || {
+        if let Some(p) = crate::pick::file(tr("Games"), w!("*.exe;*.lnk;*.url")) {
+            link.send(Msg::AddGame(p));
         }
     });
 }
@@ -528,12 +556,23 @@ pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i
     });
 }
 
+const PICTURES: PCWSTR = w!("*.png;*.ico;*.jpg;*.jpeg;*.webp;*.bmp");
 /// Let the user choose a picture for an app.
 pub fn choose_icon(link: &Link, id: String) {
     let link = link.clone();
     thread("icon", move || {
-        if let Some(p) = crate::pick::file() {
+        if let Some(p) = crate::pick::file(tr("Picture"), PICTURES) {
             link.send(Msg::ChosenIcon(id, p));
+        }
+    });
+}
+/// Let the user choose one for the card of a game.
+pub fn choose_picture(link: &Link, id: String) {
+    let link = link.clone();
+    thread("picture", move || {
+        if let Some(p) = crate::pick::file(tr("Picture"), PICTURES) {
+            let fine = os::image::load(&p, 64).is_ok();
+            link.send(Msg::ChosenPicture(id, p, fine));
         }
     });
 }

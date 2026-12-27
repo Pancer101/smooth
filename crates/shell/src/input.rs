@@ -1,14 +1,14 @@
 //! The mouse and the keyboard.
 use crate::acts::At;
 use crate::app::{App, Tick};
-use crate::overlay::{Cargo, Panel, Side, Slot};
+use crate::overlay::{over_the_bar, Cargo, Panel, Side, Slot};
 use crate::state::*;
 use crate::surface::{Place, Poke};
 use crate::ui::Role;
 use crate::uia::Ask;
 use crate::views::topic;
 use crate::win::{self, Button, Ev};
-use smooth_core::config::{Bar, Island};
+use smooth_core::config::{Bar, GamesLook, Island};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
 use smooth_core::layout::{drop_index, move_item};
@@ -264,6 +264,13 @@ impl App {
                     self.st.selected = i;
                     self.dirty |= topic::VIEW;
                 }
+            }
+        }
+        // On the wall of games it does so as well.
+        if let (Some(What::Games), GamesLook::Wall, Some(Act::Play(id))) = (self.panel(), self.st.cfg.games.look, spot.as_ref().map(|s| &s.act)) {
+            if let Some(i) = crate::views::games::shown(&self.st).0.iter().position(|g| g.id == *id).filter(|i| *i != self.st.selected) {
+                self.st.selected = i;
+                self.dirty |= topic::VIEW;
             }
         }
         self.previews(hit, spot.map(|s| (s.act, s.tip)));
@@ -618,6 +625,16 @@ impl App {
             }
             return;
         }
+        if slot == Slot::Pop && self.panel().is_some_and(|w| over_the_bar(&self.st, w)) {
+            // One card or row for every notch.
+            self.turned += delta;
+            let steps = self.turned / 120;
+            self.turned -= steps * 120;
+            if steps != 0 {
+                self.roll_games(-steps as isize);
+            }
+            return;
+        }
         let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
             let what = s.what.clone();
             s.page.scroll(cx, &what, -delta as f32 / 120.0 * NOTCH)
@@ -647,6 +664,7 @@ impl App {
         match self.panel()? {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
+            What::Games => Some(Field::Games),
             _ => None,
         }
     }
@@ -779,6 +797,11 @@ impl App {
             Field::Town => self.later(Tick::Towns, 350),
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
+            Field::Games => {
+                (self.st.selected, self.st.games_from) = (0, 0);
+                self.reveal = true;
+                self.dirty |= topic::SEARCH;
+            }
             _ => {}
         }
     }
@@ -801,7 +824,7 @@ impl App {
             VK_ESCAPE if menu => return self.close_menu(),
             VK_ESCAPE => {
                 match self.st.field {
-                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips) => {
+                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Games) => {
                         self.st.drafts.insert(f, TextBox::default());
                         self.dirty |= topic::EDIT;
                         self.edited(f);
@@ -815,7 +838,7 @@ impl App {
                 }
                 return;
             }
-            _ if self.clips_key(k, ctrl) => return,
+            _ if self.clips_key(k, ctrl) || self.games_key(k) => return,
             VK_TAB => return self.step(if shift { -1 } else { 1 }),
             VK_UP | VK_DOWN if menu => return self.step(if k == VK_UP { -1 } else { 1 }),
             VK_UP | VK_DOWN if searching && self.focus.is_none() => {
@@ -863,6 +886,58 @@ impl App {
             VK_UP => self.go(0.0, -1.0),
             VK_DOWN => self.go(0.0, 1.0),
             _ => {}
+        }
+    }
+    /// The arrows go through the games while the caret stays in the search.
+    fn games_key(&mut self, k: VIRTUAL_KEY) -> bool {
+        use crate::views::games;
+        if self.panel() != Some(&What::Games) || self.focus.is_some() || self.shown.menu.is_some() {
+            return false;
+        }
+        let (dx, dy) = match k {
+            VK_LEFT => (-1, 0),
+            VK_RIGHT => (1, 0),
+            VK_UP => (0, -1),
+            VK_DOWN => (0, 1),
+            VK_RETURN => {
+                if let Some(id) = games::chosen(&self.st).map(|g| g.id.clone()) {
+                    self.act(Act::Play(id), self.keyboard());
+                }
+                return true;
+            }
+            _ => return false,
+        };
+        let Some(ctx) = self.games_ctx() else { return true };
+        let to = games::go(&self.st, ctx, dx, dy);
+        self.reveal = true;
+        self.choose_game(to);
+        true
+    }
+    /// The screen the games are on.
+    fn games_ctx(&self) -> Option<crate::ui::Ctx> {
+        Some(self.screen(self.shown.panel.as_ref()?.monitor)?.ctx)
+    }
+    /// Bring a game to the front, and into view.
+    pub fn choose_game(&mut self, n: usize) {
+        self.st.selected = n;
+        if let Some(ctx) = self.games_ctx() {
+            self.st.games_from = crate::views::pickers::follow(&self.st, ctx);
+        }
+        self.dirty |= topic::VIEW;
+    }
+    /// The wheel: on the wall it moves the rows, elsewhere it chooses.
+    fn roll_games(&mut self, by: isize) {
+        use crate::views::pickers;
+        let Some(ctx) = self.games_ctx() else { return };
+        if self.st.cfg.games.look == GamesLook::Wall {
+            self.st.games_from = pickers::roll(&self.st, ctx, by);
+            // Enter must not start one that is out of sight.
+            self.st.selected = pickers::in_view(&self.st, ctx);
+            // The pointer finds another card under it as soon as it moves.
+            self.hover = None;
+            self.dirty |= topic::VIEW;
+        } else {
+            self.choose_game(pickers::go(&self.st, ctx, by, 0));
         }
     }
     /// An action started from the keyboard happens on the open panel.
@@ -1025,6 +1100,13 @@ impl App {
 
     pub fn key(&mut self, k: keys::Key) {
         use keys::Key;
+        if let Key::Learned(c) = k {
+            return self.learned(c);
+        }
+        if self.st.learning {
+            // Win let go of again without another key.
+            return;
+        }
         let toggle = |a: &mut App, w: What, any: bool| {
             let here = a.here();
             let open = a.shown.panel.as_ref().filter(|_| !a.soft).map(|p| (&p.what, p.monitor));
@@ -1056,6 +1138,8 @@ impl App {
                     toggle(self, What::Home, false);
                 }
             }
+            Key::Games => toggle(self, What::Games, false),
+            Key::Learned(_) => {}
             Key::Tray => {
                 self.open(What::Quick(Quick::Main), Some(self.here()), None);
                 // The icons only have places once Quick settings has been painted.
@@ -1256,6 +1340,9 @@ impl App {
     }
     pub fn dropped(&mut self, _h: isize, files: Vec<String>, text: Option<String>) {
         use smooth_core::stash::StashKind;
+        if self.panel() == Some(&What::Games) && files.iter().any(|f| crate::views::games::fits(f)) {
+            return self.add_games(files.into_iter().filter(|f| crate::views::games::fits(f)).collect());
+        }
         if !files.is_empty() {
             self.keep(StashKind::Files(files));
         } else if let Some(t) = text.filter(|t| !t.trim().is_empty()) {

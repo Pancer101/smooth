@@ -120,12 +120,16 @@ goes where its press went: if Windows saw Ctrl go down and not come up, it would
 
 Windows opens its own Start when Win is released and no other key came in between, so a key without a meaning is slipped in. While some games
 run, even minimised, Windows takes no keys from other programs. That is tried out at every press of Win. If it fails, Windows never hears
-that Win is down, and what it would have done with Win+E and the like is done by the shell (`Key::Native`). In a game only Win on its own and Alt+Tab
+that Win is down, and what it would have done with Win+E and the like is done by the shell (`Key::Native`). In a game only Win on its own, Alt+Tab and the shortcut for the games
 are taken, everything else stays with Windows.
 
 Not everything that changes the volume is a key. A gesture on the touchpad goes straight to Explorer, which shows its bubble. When that window
 appears and the volume changes at the same moment, the window is hidden and the pill speaks instead (`core/bubble.rs`). One without the other is
 somebody else's business: a program that sets the volume by itself, or the brightness, which has the same window.
+
+The shortcut for the games is the user's own (`core/shortcut.rs`). While it is being chosen, the hook keeps the next key and hands it over with whatever is held.
+Three questions tell whether somebody else wants it: a list of what Windows and most programs use, what the keyboard writes with it (Ctrl+Alt is AltGr), and whether
+Windows lets us register it. Another program that listens with a hook, as we do, cannot be found. Nothing is set before the user has seen the answer.
 
 ## Handing on the keyboard
 
@@ -229,6 +233,17 @@ is shown instead.
 The same text can say where a click leads. An address that anybody can open is opened; what only the sender understands is not guessed at, and the app
 comes forward instead. A message never puts a window away, as a click on the icon does.
 
+## Games
+
+`platform/games.rs` reads what the shops leave on the computer: manifests, the registry, the folders of packages. `core/games.rs` makes sense of it. It happens when
+the list of apps is read and when the panel opens, on a thread of its own, and never by itself.
+
+The cards are sprites with a pose: how large, how far turned, how dark. Choosing another one changes poses, so the compositor moves the cards and none is painted
+again. The pictures are large and quickly loaded, so they are dropped when the panel closes.
+
+What there is to see of a game is the first of these that can be loaded: the picture the user chose, that of the shop, the icon the user chose, that of the
+shop, that of the program. A picture that was moved, or a cache Steam has emptied, leads to the next one, never to an empty card.
+
 ## Uninstalling
 
 Windows has a list of apps and a list of uninstallers, and nothing that ties one to the other. `core/removal.rs` does, by the name without its
@@ -283,7 +298,7 @@ Every file is written next to the old one and then swapped in, so a power cut le
 
 - `smooth --try` starts beside the taskbar and takes no keys.
 - `smooth --render <view> out.png [light] [pl|ru] [scale=1.5] [wall=picture.jpg]` paints one view with made-up data and no window: `bar`, `home`,
-  `month`, `notes`, `start`, `search`, `clips`, `clips-pictures`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `widget-ai`, `pill-timer`, `update`, `updating`…
+  `month`, `notes`, `start`, `search`, `clips`, `clips-pictures`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `games-wall`, `games-carousel`, `settings-look`, `widget-ai`, `pill-timer`, `update`, `updating`…
 - `smooth --render layers <folder> <view>…` takes views apart: the content without the glass, icons on their own, and `layers.json` with where it all goes.
   Views can have a value there, such as `pill-volume:0.4` or `search:timer 10`. Pictures and the film are put together from these.
 - `SMOOTH_HOME` is the data folder. Two copies with different folders can run at once.

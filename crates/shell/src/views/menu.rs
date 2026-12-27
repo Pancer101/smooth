@@ -1,12 +1,15 @@
 //! Right-click menus.
+use crate::icons::{COVER, WIDE};
 use crate::search;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
+use smooth_core::config::GamesLook;
 use smooth_core::i18n::tr;
 use smooth_core::rect;
 use smooth_core::removal::{self, Remove};
 use smooth_core::stash::StashKind;
+use std::rc::Rc;
 
 struct Item {
     glyph: char,
@@ -72,9 +75,59 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             v.extend(run.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
             v.push(None);
             v.extend(pins.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
+            // What a shop has put there is there anyway.
+            let (own, shop) = (st.cfg.games.added.contains(id), st.game(id).is_some());
+            if own || !shop {
+                v.push(if own { i(g::GAME, tr("Remove from Games"), super::games::remove(id)) } else { i(g::GAME, tr("Add to Games"), super::games::add(id)) });
+            }
             if !gone.is_empty() {
                 v.push(None);
                 v.extend(gone.into_iter().map(|(glyph, label, act)| bad(glyph, label, act)));
+            }
+            v
+        }
+        Menu::Game(id) => {
+            let Some(x) = st.game(id) else { return vec![] };
+            let open = st.game_windows(x);
+            let set = |f: fn(&mut Vec<String>, String), id: &str| {
+                let id = id.to_string();
+                Act::Set(Rc::new(move |c| f(&mut c.games.favourites, id.clone())))
+            };
+            let mut v = vec![i(g::PLAY, if open.is_empty() { tr("Play now") } else { tr("Back to the game") }, Act::Play(id.clone()))];
+            v.push(if st.cfg.games.favourites.contains(id) {
+                i(g::UNSTAR, tr("Remove from favourites"), set(|v, id| v.retain(|x| *x != id), id))
+            } else {
+                i(g::STAR, tr("Add to favourites"), set(|v, id| v.push(id), id))
+            });
+            if let Some(app) = super::games::app(st, x) {
+                v.push(if st.pins().contains(&app) { i(g::UNPIN, tr("Unpin from the bar"), Act::Unpin(app)) } else { i(g::PIN, tr("Pin to the bar"), Act::Pin(app)) });
+            }
+            if !x.place.is_empty() {
+                v.push(i(g::FOLDER, tr("Open its folder"), Act::Url(x.place.clone())));
+            }
+            // The card, and the icon where that is what there is to see.
+            let look = st.cfg.games.look;
+            let cards = look != GamesLook::Icons;
+            if cards {
+                v.push(if st.cfg.games.pictures.contains_key(id) {
+                    i(g::RESTART, tr("Original picture"), Act::ResetPicture(id.clone()))
+                } else {
+                    i(g::PICTURE, tr("Change picture…"), Act::ChoosePicture(id.clone()))
+                });
+            }
+            if !cards || super::games::picture(st, x, if look == GamesLook::Wall { WIDE } else { COVER }).is_none() {
+                v.push(if st.cfg.bar.icons.contains_key(id) {
+                    i(g::RESTART, tr("Original icon"), Act::ResetIcon(id.clone()))
+                } else {
+                    i(g::PICTURE, tr("Change icon…"), Act::ChooseIcon(id.clone()))
+                });
+            }
+            v.push(None);
+            v.push(if st.cfg.games.added.contains(id) { i(g::HIDE, tr("Remove from Games"), super::games::remove(id)) } else { i(g::HIDE, tr("Hide from Games"), super::games::hide(id)) });
+            if let Some(owner) = open.first().and_then(|w| st.owner.get(&w.hwnd)) {
+                v.push(None);
+                v.push(i(g::CLOSE, tr("Close"), Act::CloseApp(owner.clone())));
+                v.push(bad(g::STOP, tr("End task"), Act::EndTask(owner.clone())));
             }
             v
         }

@@ -71,7 +71,7 @@ pub fn draw(ui: &mut Ui) {
         s.glow = None;
         let t = Tile { icon: st.icon(&id), app: st.app_name(&id), title: win.title.clone(), number: (i < 9).then_some(i + 1), on, minimized: win.minimized };
         // On a layer of its own, so that it can travel when another one closes.
-        ui.out.sprites.push(Sprite { key: format!("tile:{hwnd}"), r, draw: Drawn::Tile(t), magnify: false });
+        ui.out.sprites.push(Sprite { key: format!("tile:{hwnd}"), r, draw: Drawn::Tile(t), magnify: false, pose: None });
         ui.out.thumbs.push((*hwnd, shot(r)));
     }
 }

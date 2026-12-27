@@ -117,7 +117,7 @@ fn removable(full: String) -> Remove {
     }
 }
 
-const LISTS: [(HKEY, &str); 3] = [
+pub(crate) const LISTS: [(HKEY, &str); 3] = [
     (HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
     (HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
     (HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
@@ -177,11 +177,15 @@ pub fn uninstall(r: &Remove) -> std::result::Result<bool, String> {
 }
 
 const STEAM: &str = "steam://rungameid/";
+/// Where Steam itself is.
+pub fn steam_root() -> Option<PathBuf> {
+    reg_text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath").map(PathBuf::from)
+}
 fn steam_libs() -> Vec<PathBuf> {
     use smooth_core::feeds::vdf;
-    let Some(root) = reg_text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath") else { return vec![] };
-    let mut libs = vec![PathBuf::from(&root)];
-    if let Ok(t) = std::fs::read_to_string(PathBuf::from(&root).join("steamapps/libraryfolders.vdf")) {
+    let Some(root) = steam_root() else { return vec![] };
+    let mut libs = vec![root.clone()];
+    if let Ok(t) = std::fs::read_to_string(root.join("steamapps/libraryfolders.vdf")) {
         libs.extend(vdf(&t, "path").into_iter().map(|p| PathBuf::from(p.replace("\\\\", "\\"))));
     }
     let mut seen = std::collections::HashSet::new();
@@ -444,6 +448,16 @@ fn link_target(lnk: &str) -> Option<String> {
     unsafe {
         let i: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(lnk), None).ok()?;
         Some(prop(&i, &PKEY_Link_TargetParsingPath)).filter(|t| !t.is_empty())
+    }
+}
+
+/// The program a shortcut starts, if that is all it does: with something handed to it, it may be anything,
+/// such as a launcher that is told which game to start.
+pub fn link_program(lnk: &str) -> Option<String> {
+    unsafe {
+        let i: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(lnk), None).ok()?;
+        let target = Some(prop(&i, &PKEY_Link_TargetParsingPath)).filter(|t| t.to_lowercase().ends_with(".exe"))?;
+        prop(&i, &PKEY_Link_Arguments).is_empty().then_some(target)
     }
 }
 
