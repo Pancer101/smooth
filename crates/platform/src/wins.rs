@@ -436,7 +436,7 @@ pub fn closing_pixels(h: isize, owner: u32, frame: Rect, bounds: Rect) -> Option
         let _ = DeleteDC(dst);
         ReleaseDC(None, src);
         let mut pixels = pixels?;
-        for pixel in pixels.chunks_exact_mut(4) {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
             pixel[3] = 255;
         }
         Some(pixels)
