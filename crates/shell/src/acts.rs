@@ -316,12 +316,59 @@ impl App {
                 self.todos_changed();
             }
             Act::Agent(id) => {
-                if self.st.toast.as_ref().is_some_and(|t| t.to == To::Thread(id.clone())) {
+                let target = To::Thread(id.clone());
+                if self.st.toast.as_ref().is_some_and(|t| t.to == target) {
                     self.st.toast = None;
                     self.dirty |= topic::NOTES;
                 }
+                if let Some(seq) = self.st.notif_islands.iter().find(|i| i.toast.to == target).map(|i| i.seq) {
+                    self.dismiss_island_seq(seq);
+                }
+                if let Some(h) = self.t3_window() {
+                    wins::activate(h);
+                }
                 if let Some(link) = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::link(&r, &id)) {
                     self.act(Act::Url(link), at);
+                }
+            }
+            Act::OpenT3 => self.open_t3(at),
+            Act::ToggleMiniT3 => self.toggle_mini_t3(at.monitor),
+            Act::ToggleAgentsCompact => {
+                self.st.agents_compact ^= true;
+                self.dirty |= topic::AGENTS | topic::VIEW;
+            }
+            Act::FocusAgent { pid, tool } => {
+                let win = smooth_platform::agents::window_for_pid(pid, &self.st.wins).or_else(|| {
+                    let stems: &[&str] = match tool.as_str() {
+                        "VS Code" => &["code", "code - insiders"],
+                        "Antigravity" => &["antigravity"],
+                        "Codex" => &["codex"],
+                        _ => &[],
+                    };
+                    self.st
+                        .wins
+                        .iter()
+                        .find(|w| {
+                            let stem = std::path::Path::new(&w.exe).file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
+                            stems.contains(&stem.as_str())
+                        })
+                        .map(|w| w.hwnd)
+                });
+                if let Some(h) = win {
+                    self.close(false);
+                    wins::activate(h);
+                } else {
+                    let needle = tool.split_whitespace().next().unwrap_or(&tool).to_ascii_lowercase();
+                    let matched = self.st.apps.iter().find(|a| a.name.to_ascii_lowercase().contains(&needle)).map(|a| a.id.clone());
+                    if let Some(id) = matched {
+                        let windows: Vec<_> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd) == Some(&id)).map(|w| w.hwnd).collect();
+                        if let Some(h) = smooth_core::tasks::to_show(&windows, self.st.active) {
+                            self.close(false);
+                            self.dock_window(h, false);
+                        } else {
+                            self.launch(id, false);
+                        }
+                    }
                 }
             }
             Act::NoteOpen(id) => {

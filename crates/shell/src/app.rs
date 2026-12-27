@@ -196,6 +196,8 @@ pub struct App {
     used_up: HashMap<(String, String, i64), f32>,
     /// When T3 Code last wrote something.
     agents_at: Option<(u64, std::time::SystemTime)>,
+    /// When standalone CLI sessions were last scanned.
+    standalone_at: Option<Instant>,
     // The pointer and the keyboard.
     pub hover: Option<(isize, Slot, Option<Place>)>,
     pub peeked: Option<isize>,
@@ -259,6 +261,8 @@ pub struct App {
     memory: Memory,
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
+    /// Saved placement of the T3 Code window while snapped into compact always-on-top mode.
+    t3_saved: Option<(isize, wins::SavedWin)>,
     quit: bool,
 }
 
@@ -325,6 +329,7 @@ impl App {
             walls: HashMap::new(),
             used_up: HashMap::new(),
             agents_at: None,
+            standalone_at: None,
             hover: None,
             peeked: None,
             pointer: None,
@@ -364,6 +369,7 @@ impl App {
             apps_again: vec![],
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
+            t3_saved: None,
             quit: false,
         };
         a.tidy();
@@ -747,17 +753,22 @@ impl App {
                 jobs::limits(&self.link, &self.st.cfg.ai);
                 self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
             }
-            Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
+            Tick::Agents if self.st.cfg.reads_agents() => {
+                let standalone = self.st.cfg.bar.order.contains(&Island::Agents) && self.st.cfg.bar.standalone_agents;
                 let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
-                if now != self.agents_at {
+                let standalone_due = standalone && self.standalone_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(3));
+                if now != self.agents_at || standalone_due {
                     self.agents_at = now;
-                    jobs::agents(&self.link);
+                    if standalone {
+                        self.standalone_at = Some(Instant::now());
+                    }
+                    jobs::agents(&self.link, standalone);
                 }
                 self.after(Tick::Agents, 2000);
             }
             Tick::Agents => {
-                (self.agents_at, self.st.agents) = (None, None);
-                self.dirty |= topic::APPS | topic::PILL;
+                (self.agents_at, self.standalone_at, self.st.agents) = (None, None, None);
+                self.dirty |= topic::APPS | topic::PILL | topic::AGENTS;
             }
             Tick::Update => {
                 if self.st.cfg.general.updates && !self.st.update.busy() {
@@ -1659,6 +1670,13 @@ impl App {
             owner.insert(w.hwnd, id);
         }
         let pairs: Vec<(isize, String)> = list.iter().map(|w| (w.hwnd, owner[&w.hwnd].clone())).collect();
+        if let Some((h, _)) = self.t3_saved {
+            if !list.iter().any(|w| w.hwnd == h) || !wins::is_topmost(h) {
+                self.t3_saved = None;
+                st.t3_mini = false;
+                self.dirty |= topic::AGENTS;
+            }
+        }
         let pins = st.pins().to_vec();
         if st.cfg.bar.pins.is_none() && self.pins_were != pins {
             // The taskbar's pins arrive after the first look at the windows, and again with better ids. An arrangement
@@ -1997,6 +2015,11 @@ impl App {
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
             What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
+            What::Widget(Island::Agents) => {
+                self.agents_at = None;
+                self.standalone_at = None;
+                self.after(Tick::Agents, 0);
+            }
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
                 self.screen_time();
@@ -2097,6 +2120,59 @@ impl App {
             }
         }
     }
+    /// Locate an open top-level T3 Code desktop window, if one is running.
+    pub fn t3_window(&self) -> Option<isize> {
+        self.st
+            .wins
+            .iter()
+            .find(|w| {
+                let stem = std::path::Path::new(&w.exe).file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
+                stem.starts_with("t3 code") || stem == "t3"
+            })
+            .map(|w| w.hwnd)
+    }
+    /// Focus T3 Code if open, otherwise launch it via its protocol link.
+    pub fn open_t3(&mut self, at: crate::acts::At) {
+        if let Some(h) = self.t3_window() {
+            self.close(false);
+            wins::activate(h);
+        } else {
+            self.act(Act::Url("t3code://".into()), at);
+        }
+    }
+    /// Snap T3 Code into a compact always-on-top sidecar window, or restore its previous placement.
+    pub fn toggle_mini_t3(&mut self, monitor: isize) {
+        if let Some((h, saved)) = self.t3_saved.take() {
+            if wins::exists(h) {
+                wins::restore_win(h, &saved);
+            }
+            self.st.t3_mini = false;
+            self.dirty |= topic::AGENTS;
+            return;
+        }
+        let Some(h) = self.t3_window() else {
+            self.act(Act::Url("t3code://".into()), crate::acts::At { monitor, slot: Slot::Pop, from: rect(0.0, 0.0, 0.0, 0.0), x: 0.0, y: 0.0 });
+            return;
+        };
+        let Some(saved) = wins::save_placement(h) else { return };
+        let screen = self.screen(monitor).or_else(|| self.screens.first());
+        let Some(s) = screen else { return };
+        let w = 560.0f32.min(s.ctx.w * 0.48).max(420.0);
+        let max_h = (s.ctx.h - crate::layout::STRIP - 28.0).max(360.0);
+        let h_ui = 700.0f32.min(max_h);
+        let x_ui = (s.ctx.w - w - 14.0).max(14.0);
+        let y_ui = match self.st.cfg.bar.edge {
+            Edge::Bottom => (s.ctx.h - crate::layout::STRIP - 12.0 - h_ui).max(14.0),
+            Edge::Top => crate::layout::STRIP + 12.0,
+        };
+        let target = rect(s.m.x as f32 + x_ui * s.scale, s.m.y as f32 + y_ui * s.scale, w * s.scale, h_ui * s.scale);
+        self.close(false);
+        if wins::snap_mini(h, target, true) {
+            self.t3_saved = Some((h, saved));
+            self.st.t3_mini = true;
+            self.dirty |= topic::AGENTS;
+        }
+    }
     /// Whether this is already open, in any of its variants.
     pub fn is_open(&self, w: &What, monitor: isize) -> bool {
         self.shown.panel.as_ref().is_some_and(|p| p.monitor == monitor && (p.what == *w || matches!((&p.what, w), (What::Quick(_), What::Quick(_)))))
@@ -2163,13 +2239,17 @@ impl App {
     }
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {
+        self.say_to(title, body, smooth_core::APP, String::new(), To::Sender);
+    }
+    fn say_to(&mut self, title: &str, body: &str, app: &str, aumid: String, to: To) {
         let secs = Duration::from_secs(self.st.cfg.alerts.seconds as u64);
-        let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None };
+        let note = notify::Note { id: 0, app: app.into(), aumid, title: title.into(), body: body.into(), at: util::now(), face: None, link: None };
         crate::uia::announce(self, &format!("{title} {body}"));
+        let toast = Toast { note, until: Instant::now() + secs, to };
         if self.st.cfg.alerts.island {
-            self.show_island(Toast { note: n, until: Instant::now() + secs, to: To::Sender }, secs);
+            self.show_island(toast, secs);
         } else {
-            self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to: To::Sender });
+            self.st.toast = Some(toast);
             self.dirty |= topic::NOTES;
         }
     }
@@ -2360,21 +2440,21 @@ impl App {
     /// Agents have moved on. What matters most is told, unless the user is looking at T3 Code anyway.
     fn agents(&mut self, now: Option<Vec<Agent>>) {
         let was = std::mem::replace(&mut self.st.agents, now);
-        self.dirty |= topic::APPS | topic::PILL;
+        self.dirty |= topic::APPS | topic::PILL | topic::AGENTS;
+        if self.st.cfg.alerts.agents == Agents::Off {
+            return;
+        }
         let (Some(was), Some(now)) = (was, &self.st.agents) else { return };
         let mut news = smooth_core::agents::news(&was, now);
-        news.retain(|a| a.phase.wanted(self.st.cfg.alerts.agents));
+        news.retain(|a| a.is_t3() && a.phase.wanted(self.st.cfg.alerts.agents));
         let Some(a) = news.into_iter().max_by_key(|a| (a.phase.waits(), a.phase == Phase::Failed)).cloned() else { return };
         let app = self.st.t3().map_or(String::new(), |a| a.id.clone());
         let looking = !app.is_empty() && self.st.owner.get(&self.st.active) == Some(&app);
         if looking || self.quiet() {
             return;
         }
-        let body = [crate::views::bar::doing(a.phase), a.project.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
-        self.say(&a.title, &body);
-        if let Some(t) = &mut self.st.toast {
-            (t.note.app, t.note.aumid, t.to) = ("T3 Code".into(), app, To::Thread(a.id));
-        }
+        let body = [a.provider.as_str(), crate::views::bar::doing(a.phase), a.project.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
+        self.say_to(&a.title, &body, "T3 Code", app, To::Thread(a.id));
     }
     // New versions.
 
@@ -2409,9 +2489,8 @@ impl App {
     }
     /// A word about a version; a click on it shows more.
     fn say_update(&mut self, title: &str, body: &str) {
-        self.say(title, body);
-        if let Some(t) = &mut self.st.toast {
-            t.to = To::Update;
+        self.say_to(title, body, smooth_core::APP, String::new(), To::Update);
+        if let Some(t) = self.st.toast.as_mut().filter(|t| t.to == To::Update) {
             t.until += Duration::from_secs(6);
         }
     }
@@ -2545,7 +2624,14 @@ impl App {
             self.st.notes.clear();
             self.st.notes_denied = false;
         }
-        if was.alerts.agents != now.alerts.agents {
+        if was.reads_agents() != now.reads_agents()
+            || was.alerts.agents != now.alerts.agents
+            || was.bar.standalone_agents != now.bar.standalone_agents
+            || was.bar.order.contains(&Island::Agents) != now.bar.order.contains(&Island::Agents)
+        {
+            self.agents_at = None;
+            self.standalone_at = None;
+            self.st.agents = None;
             self.after(Tick::Agents, 0);
         }
         if now.alerts.island && !was.alerts.island {
@@ -2616,6 +2702,9 @@ impl App {
     fn leave(&mut self) {
         self.end_peek();
         self.stop_transition();
+        if let Some((h, saved)) = self.t3_saved.take() {
+            wins::restore_win(h, &saved);
+        }
         self.screen_time();
         self.save();
         audio::stop_listening();
