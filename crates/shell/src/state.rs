@@ -192,6 +192,10 @@ pub enum Act {
     Pin(String),
     Unpin(String),
     StartPin(String, bool),
+    ImportStart,
+    ApplyStart(smooth_core::start_import::Mode),
+    CancelStartImport,
+    UndoStartImport,
     StartTile(Tile),
     EditFolder(u32),
     Ungroup(u32),
@@ -397,6 +401,15 @@ pub enum Pill {
     Idle,
 }
 
+#[derive(Default)]
+pub enum StartImport {
+    #[default]
+    Idle,
+    Reading(Instant),
+    Ready(StartPins),
+    Failed,
+}
+
 pub struct State {
     pub cfg: Config,
     pub look: os::util::SystemLook,
@@ -490,6 +503,9 @@ pub struct State {
     pub field: Option<Field>,
     pub results: Vec<Hit>,
     pub start_folder: Option<u32>,
+    pub start_import: StartImport,
+    /// One undo until the next edit. The inner None means Start followed the bar.
+    pub start_undo: Option<Option<StartPins>>,
     pub pin_drag: Option<smooth_core::start::Drag>,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
@@ -586,6 +602,8 @@ impl State {
             field: None,
             results: vec![],
             start_folder: None,
+            start_import: StartImport::Idle,
+            start_undo: None,
             pin_drag: None,
             clips: vec![],
             sort: Sort::All,

@@ -146,6 +146,36 @@ impl App {
                 self.set(|c| c.bar.pins = Some(v));
             }
             Act::Unpin(id) => self.unpin(&id),
+            Act::ImportStart => {
+                if matches!(self.st.start_import, StartImport::Idle | StartImport::Failed) {
+                    let request = Instant::now();
+                    self.st.start_import = StartImport::Reading(request);
+                    self.dirty |= topic::VIEW;
+                    jobs::import_start(&self.link, request, self.st.apps.clone());
+                }
+            }
+            Act::ApplyStart(mode) => {
+                let StartImport::Ready(incoming) = std::mem::take(&mut self.st.start_import) else { return };
+                let current = self.st.start_pins();
+                let pins = smooth_core::start_import::apply(current.clone(), incoming, mode);
+                if pins != current {
+                    let previous = self.st.cfg.bar.start_pins.clone();
+                    self.set(|c| c.bar.start_pins = Some(pins));
+                    self.st.start_undo = Some(previous);
+                } else {
+                    self.say(tr("Pins from Windows Start"), tr("Pins are already up to date"));
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Act::CancelStartImport => {
+                self.st.start_import = StartImport::Idle;
+                self.dirty |= topic::VIEW;
+            }
+            Act::UndoStartImport => {
+                if let Some(previous) = self.st.start_undo.take() {
+                    self.set(|c| c.bar.start_pins = previous);
+                }
+            }
             Act::StartPin(id, on) => {
                 let mut v = self.st.start_pins();
                 v.set_pin(&id, on);

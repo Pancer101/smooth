@@ -45,6 +45,7 @@ pub enum Msg {
     /// The id and the name of an app that is gone, or what went wrong.
     Uninstalled(String, String, Result<(), String>),
     Apps(Vec<os::apps::App>),
+    StartLayout(Instant, Option<smooth_core::start::StartPins>),
     Games(Vec<smooth_core::games::Game>),
     /// The name of a game that Windows could not start.
     NotStarted(String),
@@ -234,6 +235,11 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
         }
     });
     tx
+}
+
+pub fn import_start(link: &Link, request: Instant, apps: Vec<os::apps::App>) {
+    let link = link.clone();
+    thread("start import", move || link.send(Msg::StartLayout(request, os::apps::start::read(&apps, tr("New folder")))));
 }
 
 static APPS: AtomicU64 = AtomicU64::new(0);

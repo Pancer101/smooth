@@ -324,6 +324,14 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 st.cfg.games.key = "Win+G".into();
                 What::Settings(Page::Games)
             }
+            Some(("settings", "import")) => {
+                st.start_import = StartImport::Ready(st.start_pins());
+                What::Settings(Page::Search)
+            }
+            Some(("settings", "imported")) => {
+                st.start_undo = Some(None);
+                What::Settings(Page::Search)
+            }
             Some(("settings", p)) => What::Settings(page(p)?),
             Some(("widget", i)) => What::Widget(island(i)?),
             Some(("pill", mode)) => {

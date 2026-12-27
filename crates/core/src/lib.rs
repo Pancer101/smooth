@@ -20,6 +20,7 @@ pub mod removal;
 pub mod search;
 pub mod shortcut;
 pub mod start;
+pub mod start_import;
 pub mod stash;
 pub mod store;
 pub mod tasks;

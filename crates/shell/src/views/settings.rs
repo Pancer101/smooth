@@ -411,6 +411,29 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Start"));
             l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
             l.toggle(tr("Show all apps"), tr("Without them only the pinned ones; search still finds everything"), cfg.search.all_apps, |c| c.search.all_apps ^= true);
+            let title = tr("Pins from Windows Start");
+            match &st.start_import {
+                StartImport::Reading(_) => l.button(title, tr("Reading pins…"), tr("Cancel"), Act::CancelStartImport),
+                StartImport::Ready(pins) => {
+                    use smooth_core::start_import::{count, Mode};
+                    let found = format!("{} {}", tr("Found:"), count(pins));
+                    l.buttons(
+                        &found,
+                        tr("Add missing apps or replace all Smooth pins."),
+                        vec![(tr("Cancel"), Act::CancelStartImport), (tr("Add"), Act::ApplyStart(Mode::Add)), (tr("Replace"), Act::ApplyStart(Mode::Replace))],
+                    );
+                }
+                StartImport::Idle | StartImport::Failed => {
+                    let sub =
+                        if matches!(st.start_import, StartImport::Failed) { tr("No pins could be imported. Your layout is unchanged.") } else { tr("Windows may list apps in folders separately.") };
+                    let mut buttons = vec![];
+                    if st.start_undo.is_some() {
+                        buttons.push((tr("Undo import"), Act::UndoStartImport));
+                    }
+                    buttons.push((tr("Import"), Act::ImportStart));
+                    l.buttons(title, sub, buttons);
+                }
+            }
             l.section(tr("Good to know"));
             l.note(tr("Type a sum to calculate it, “timer 10” to start a timer, “yt”, “gh”, “wiki” or “maps” and a few words to search there."));
         }
