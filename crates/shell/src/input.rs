@@ -316,6 +316,39 @@ impl App {
             }
         }
         self.previews(hit, spot.map(|s| (s.act, s.tip)));
+        self.cancel(Tick::Peek);
+        match peek_change(self.peeked, self.peek_target().map(|t| t.0)) {
+            Peek::Wait => self.after(Tick::Peek, 400),
+            Peek::Switch => self.peek_now(),
+            Peek::End => self.end_peek(),
+            Peek::Keep => {}
+        }
+    }
+
+    pub fn peek_target(&self) -> Option<(isize, isize)> {
+        if self.run.hands_off || self.shown.menu.is_some() || !matches!(self.grab, Grab::None) || !matches!(self.panel(), Some(What::Windows(_))) {
+            return None;
+        }
+        let (input, Slot::Pop, Some(place)) = self.hover? else { return None };
+        let screen = &self.screens[self.index(input)?];
+        let (spot, _) = screen.spot(Slot::Pop, place)?;
+        let (Act::Window(h) | Act::CloseWindow(h)) = &spot.act else { return None };
+        self.st.wins.iter().any(|w| w.hwnd == *h).then_some((*h, screen.show))
+    }
+    pub fn peek_now(&mut self) {
+        if let Some(target) = self.peek_target() {
+            if wins::exists(target.0) && wins::peek(Some(target)) {
+                self.peeked = Some(target.0);
+                return;
+            }
+        }
+        self.end_peek();
+    }
+    pub fn end_peek(&mut self) {
+        self.cancel(Tick::Peek);
+        if self.peeked.take().is_some() {
+            wins::peek(None);
+        }
     }
 
     /// Tooltips, and pictures of an app's windows when pointing at it.
@@ -395,6 +428,7 @@ impl App {
         let (x, y) = self.screens[n].desktop_point(sx, sy);
         self.point(n, Some((x, y)));
         self.hide_tip();
+        self.end_peek();
         self.show_focus(None);
         let hit = self.screens[n].hit(&self.st, x, y);
         if self.shown.menu.is_some() && !matches!(hit, Some((Slot::Menu, _))) {
@@ -1582,6 +1616,23 @@ impl App {
     }
 }
 
+#[derive(Debug, PartialEq)]
+enum Peek {
+    Wait,
+    Switch,
+    Keep,
+    End,
+}
+
+fn peek_change(current: Option<isize>, target: Option<isize>) -> Peek {
+    match (current, target) {
+        (None, Some(_)) => Peek::Wait,
+        (Some(_), None) => Peek::End,
+        (Some(a), Some(b)) if a != b => Peek::Switch,
+        _ => Peek::Keep,
+    }
+}
+
 fn first_tray<'a>(mut spots: impl Iterator<Item = (Place, &'a Act)>) -> Option<Place> {
     spots.find_map(|(p, a)| matches!(a, Act::Tray(_)).then_some(p))
 }
@@ -1631,6 +1682,15 @@ mod tests {
         assert!(outside_bar(bar, 80., 120., false));
         assert!(outside_bar(bar, 540., 120., false));
         assert!(!outside_bar(bar, 520., 120., false));
+    }
+
+    #[test]
+    fn previews_wait_once_switch_immediately_and_end_on_leave() {
+        assert_eq!(peek_change(None, Some(1)), Peek::Wait);
+        assert_eq!(peek_change(Some(1), Some(1)), Peek::Keep);
+        assert_eq!(peek_change(Some(1), Some(2)), Peek::Switch);
+        assert_eq!(peek_change(Some(2), None), Peek::End);
+        assert_eq!(peek_change(None, None), Peek::Keep);
     }
 
     #[test]

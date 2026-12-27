@@ -52,6 +52,7 @@ pub enum Tick {
     /// Is anything covering a screen?
     Look,
     Cover,
+    Peek,
     Tip,
     /// A shortcut has rested over another shortcut.
     StartGroup,
@@ -194,6 +195,7 @@ pub struct App {
     agents_at: Option<(u64, std::time::SystemTime)>,
     // The pointer and the keyboard.
     pub hover: Option<(isize, Slot, Option<Place>)>,
+    pub peeked: Option<isize>,
     /// Where it is, on which input window.
     pub pointer: Option<(isize, f32, f32)>,
     /// Where the last event had it, on the desktop.
@@ -321,6 +323,7 @@ impl App {
             used_up: HashMap::new(),
             agents_at: None,
             hover: None,
+            peeked: None,
             pointer: None,
             last: (0, 0),
             switch_cursor: None,
@@ -462,6 +465,9 @@ impl App {
             self.aside();
             let dirty = std::mem::take(&mut self.dirty);
             self.refresh(dirty);
+        }
+        if self.peeked.is_some() && self.peek_target().is_none() {
+            self.end_peek();
         }
         let now = Instant::now();
         let mut next = None::<Instant>;
@@ -671,6 +677,7 @@ impl App {
             }
             Tick::Cover => taskbar::cover_again(),
             Tick::Tip => self.show_tip(),
+            Tick::Peek => self.peek_now(),
             Tick::PinGap => self.clear_pin_gap(),
             Tick::Unhover => {
                 if self.soft {
@@ -1399,6 +1406,7 @@ impl App {
         self.start_over();
     }
     pub fn start_over(&mut self) {
+        self.end_peek();
         self.stop_close();
         self.stop_transition();
         self.minimized_frames.clear();
@@ -1900,6 +1908,7 @@ impl App {
     }
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
+        self.end_peek();
         if matches!(self.grab, crate::input::Grab::Start { .. }) {
             win::capture(None);
             self.let_go();
@@ -2474,6 +2483,7 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
+        self.end_peek();
         self.stop_transition();
         self.screen_time();
         self.save();
