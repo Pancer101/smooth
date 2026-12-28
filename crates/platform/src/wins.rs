@@ -52,7 +52,7 @@ fn class(h: HWND) -> String {
     let n = unsafe { GetClassNameW(h, &mut b) };
     String::from_utf16_lossy(&b[..n.max(0) as usize])
 }
-fn cloaked(h: HWND) -> bool {
+pub(crate) fn cloaked(h: HWND) -> bool {
     let mut v = 0u32;
     unsafe {
         let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut v as *mut _ as _, 4);
@@ -606,7 +606,7 @@ impl TransitionGuard {
         Some(Self { window, owner })
     }
 
-    fn set(window: isize, disabled: bool) -> bool {
+    pub(crate) fn set(window: isize, disabled: bool) -> bool {
         let value = BOOL::from(disabled);
         unsafe { DwmSetWindowAttribute(hwnd(window), DWMWA_TRANSITIONS_FORCEDISABLED, &value as *const _ as _, size_of::<BOOL>() as u32).is_ok() }
     }

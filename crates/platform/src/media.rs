@@ -10,7 +10,7 @@ use windows::Media::Control::*;
 use windows::Storage::Streams::*;
 
 mod yandex;
-pub use yandex::returning_to;
+pub use yandex::{recover_player, returning_to};
 
 type Session = GlobalSystemMediaTransportControlsSession;
 type Manager = GlobalSystemMediaTransportControlsSessionManager;
@@ -277,14 +277,11 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
         let mut sequence = 0;
         let mut key = 0;
         let mut panel = false;
-        let mut reader = None;
+        let mut reader: Option<yandex::Reader> = None;
         let mut all: Vec<Session> = vec![];
         loop {
             if let Cmd::Panel(open) = cmd {
                 panel = open;
-                if !panel {
-                    reader = None;
-                }
             }
             if cmd == Cmd::Sessions {
                 all = m.GetSessions().map(|v| v.into_iter().collect()).unwrap_or_default();
@@ -351,22 +348,36 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                 song = Default::default();
             }
             let mut now = watch.as_ref().and_then(|w| read(&w.session, &song, all.len(), key, cmd).ok()).filter(|t| !t.title.is_empty());
-            let mut poll = false;
-            if let Some(track) = now.as_mut().filter(|t| panel && t.app.eq_ignore_ascii_case(yandex::APP)) {
-                poll = track.playing || matches!(cmd, Cmd::Like(..) | Cmd::Seek(..));
-                if reader.is_none() {
+            let mut poll = None;
+            if let Some(track) = now.as_mut().filter(|t| t.app.eq_ignore_ascii_case(yandex::APP)) {
+                if panel && (track.playing || matches!(cmd, Cmd::Like(..) | Cmd::Seek(..))) {
+                    poll = Some(Duration::from_secs(2));
+                }
+                if panel && reader.is_none() {
                     reader = yandex::Reader::new();
                 }
-                if let Some(reader) = &reader {
-                    reader.update(track, cmd);
+                if let Some(reader) = &mut reader {
+                    if panel {
+                        reader.update(track, cmd);
+                    } else if reader.confirming_like(key, false) {
+                        // Finish a queued second click even if Home just closed.
+                        // Keep the hidden card free of app-specific controls.
+                        reader.update(&mut track.clone(), Cmd::Changed);
+                    }
+                    if reader.confirming_like(key, panel) {
+                        poll = Some(Duration::from_millis(100));
+                    }
                 }
             }
-            // On a refused seek the old position must replace the preview, even if it hasn't moved.
-            if now != last || matches!(cmd, Cmd::Seek(..)) {
+            if !panel && poll.is_none() {
+                reader = None;
+            }
+            // Refused commands must replace the preview even if nothing changed.
+            if now != last || matches!(cmd, Cmd::Seek(..) | Cmd::Like(..)) {
                 last = now.clone();
                 post(now);
             }
-            cmd = match if poll { rx.recv_timeout(Duration::from_secs(2)) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) } {
+            cmd = match if let Some(delay) = poll { rx.recv_timeout(delay) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) } {
                 Ok(c) => c,
                 Err(RecvTimeoutError::Timeout) => Cmd::Changed,
                 Err(_) => break,

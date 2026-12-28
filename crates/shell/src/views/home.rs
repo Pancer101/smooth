@@ -177,7 +177,7 @@ fn media(ui: &mut Ui, r: Rect) {
             Some(false) => tr("Add to favourites"),
             None => tr("Toggle like"),
         };
-        let (icon, ink) = if t.liked == Some(true) { (g::HEART_FILLED, smooth_core::color::rgb(if c.dark { 0xff6381 } else { 0xc4224f })) } else { (g::HEART, c.dim) };
+        let (icon, ink) = if t.liked == Some(true) { (g::HEART_FILLED, c.text) } else { (g::HEART, c.dim) };
         ui.p.icon(icon, b, 15.0, ink);
         let label = format!("{action} · {} — {artist}", t.title);
         let heart = ui.spot(b, &label, 14.0, Act::Media(Cmd::Like(t.key, t.liked)));

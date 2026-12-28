@@ -160,14 +160,19 @@ Players that publish a duration without allowing seeks get a read-only progress 
 The Store edition of Yandex Music 4.54 reports zero for every timestamp. While its card is visible,
 `platform/media/yandex.rs` reads the playback strip through UI Automation and checks the title and artist
 against the selected session. Setting the slider value moves its thumb without seeking. On release,
-Smooth briefly brings the player forward, checks the song, duration and slider under the target point,
-then clicks the percentage on the rail. It restores the pointer and window state and reads the player's
+Smooth temporarily gives a minimised or covered player an empty window region and suppresses its
+restore animation. It exposes just the target pixel, checks the song, duration and slider at that
+point, and clicks the percentage on the rail. It restores the pointer, focus and window state before
+removing the region. The watcher can remove a leftover region after a crash. Smooth reads the player's
 clock to confirm the new time. The rail rounds to whole percentages.
 
 The heart invokes the player's own Like button. That button exposes no saved state, so Smooth reads
 the Store app's local Favorites playlist through a read-only SQLite connection. It matches title,
-artist and duration. If the account or recording is ambiguous, the heart stays neutral. Other players
-need their own integration for likes.
+artist credits and duration. If the account or recording is ambiguous, the heart stays neutral.
+Otherwise it uses the menu foreground colour and changes immediately on press. The worker checks
+the playlist every 100 ms for up to three seconds. A rapid second press updates the desired state
+and waits for the first change to appear and at least 900 ms to pass before invoking the button
+again. A song change cancels queued presses. Other players need their own integration for likes.
 
 Volume and mute use the Windows mixer for the matching executable on the default output. A browser can share
 this volume across tabs. Ambiguous or missing matches leave the controls hidden.

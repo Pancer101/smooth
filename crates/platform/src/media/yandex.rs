@@ -3,9 +3,9 @@
 //! the page below it, where every row in a playlist may have its own heart.
 use super::{Cmd, Track};
 use crate::{sqlite::Db, wins};
-use smooth_core::media::{saved, seconds};
+use smooth_core::media::{saved, seconds, Likes};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use windows::core::w;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
@@ -13,7 +13,7 @@ use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::FindWindowExW;
 
 mod seek;
-pub use seek::returning_to;
+pub use seek::{recover_player, returning_to};
 
 pub(super) const APP: &str = "A025C540.Yandex.Music_vfvw9svesycw6!App";
 
@@ -31,11 +31,9 @@ fn library() -> Option<PathBuf> {
 fn liked(track: &Track) -> Option<bool> {
     let db = Db::open(&library()?)?;
     // The Store app displays "Title☺version" as "Title (version)".
-    // Preserve the artist credits in insertion order, not the ID index order.
     let rows = db.rows_text(
-        c"SELECT (SELECT group_concat(Name, ', ') FROM
-                    (SELECT a.Name FROM T_TrackArtist ta JOIN T_Artist a ON a.Id = ta.ArtistId
-                     WHERE ta.TrackId = t.Id ORDER BY ta.AutoId)),
+        c"SELECT (SELECT group_concat(a.Name, ', ') FROM T_TrackArtist ta
+                  JOIN T_Artist a ON a.Id = ta.ArtistId WHERE ta.TrackId = t.Id),
                  t.DurationMillis,
                  EXISTS (SELECT 1 FROM T_PlaylistTrack pt
                          WHERE pt.Kind = p.Kind AND pt.TrackId = t.Id)
@@ -71,7 +69,10 @@ fn window() -> Option<HWND> {
     None
 }
 
-pub(super) struct Reader(IUIAutomation2);
+pub(super) struct Reader {
+    ui: IUIAutomation2,
+    likes: Likes,
+}
 
 #[derive(Default)]
 struct Controls {
@@ -86,11 +87,15 @@ impl Reader {
             let ui: IUIAutomation2 = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
             ui.SetConnectionTimeout(400).ok()?;
             ui.SetTransactionTimeout(500).ok()?;
-            Some(Self(ui))
+            Some(Self { ui, likes: Likes::default() })
         }
     }
 
-    pub fn update(&self, track: &mut Track, cmd: Cmd) {
+    pub fn confirming_like(&self, key: u64, panel: bool) -> bool {
+        (panel || self.likes.queued()) && self.likes.pending(key, Instant::now())
+    }
+
+    pub fn update(&mut self, track: &mut Track, cmd: Cmd) {
         let Some(core) = window() else { return };
         let Some(controls) = self.read(core, &track.title, &track.artist) else { return };
         if !track.can_seek {
@@ -106,19 +111,16 @@ impl Reader {
         }
         track.can_like = controls.like.is_some();
         if let Some(like) = controls.like {
-            track.liked = liked(track);
-            if let Cmd::Like(key, expected) = cmd {
-                if key == track.key && expected == track.liked && unsafe { like.Invoke() }.is_ok() {
-                    // The button returns before the local playlist has changed.
-                    std::thread::sleep(Duration::from_millis(120));
-                    track.liked = liked(track);
-                }
-            }
+            let click = match cmd {
+                Cmd::Like(key, expected) if key == track.key => Some(expected),
+                _ => None,
+            };
+            track.liked = self.likes.update(track.key, liked(track), click, Instant::now(), || unsafe { like.Invoke() }.is_ok());
         }
     }
 
     fn read(&self, core: HWND, title: &str, artist: &str) -> Option<Controls> {
-        let ui = &self.0;
+        let ui = &self.ui;
         let mut out = Controls::default();
         let (mut elapsed, mut duration) = (None, None);
         let (mut track, mut performer) = (String::new(), String::new());

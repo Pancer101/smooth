@@ -41,6 +41,8 @@ pub fn watch(pid: u32) {
         let _ = CloseHandle(p);
         (code, util::now() - started)
     };
+    // A forced exit can interrupt a seek before the player gets its region back.
+    smooth_platform::media::recover_player(pid);
     // The next copy may be there already. It looks after the taskbar itself.
     if !running() {
         taskbar::restore();

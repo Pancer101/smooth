@@ -11,6 +11,9 @@ use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+mod mask;
+pub use mask::recover_player;
+
 // Only the media worker borrows focus, for one explicit seek at a time.
 static RETURN_TO: AtomicIsize = AtomicIsize::new(0);
 
@@ -39,7 +42,7 @@ fn frame(core: HWND) -> Option<HWND> {
 struct Focus {
     player: HWND,
     previous: HWND,
-    minimized: bool,
+    mask: Option<mask::Mask>,
     lowered: bool,
 }
 
@@ -51,15 +54,15 @@ impl Focus {
                 return None;
             }
             let minimized = IsIconic(player).as_bool();
+            let mask = mask::Mask::prepare(player, minimized).ok()?;
             RETURN_TO.store(util::id(previous), Relaxed);
             if minimized {
-                let _ = ShowWindowAsync(player, SW_RESTORE);
-                sleep(Duration::from_millis(150));
+                let _ = ShowWindow(player, SW_RESTORE);
             }
             if previous != player && GetForegroundWindow() == previous {
                 let _ = SetForegroundWindow(player);
             }
-            Some(Self { player, previous, minimized, lowered: false })
+            Some(Self { player, previous, mask, lowered: false })
         }
     }
 
@@ -88,9 +91,7 @@ impl Drop for Focus {
             if GetForegroundWindow() == self.player && self.previous != self.player {
                 let _ = SetForegroundWindow(self.previous);
             }
-            if self.minimized && !IsIconic(self.player).as_bool() {
-                let _ = ShowWindowAsync(self.player, SW_SHOWMINNOACTIVE);
-            }
+            drop(self.mask.take());
         }
         RETURN_TO.store(0, Relaxed);
     }
@@ -128,12 +129,15 @@ impl Reader {
                 // Allow for half the thumb on either end of the XAML rail.
                 let inset = (8 * windows::Win32::UI::HiDpi::GetDpiForWindow(core) / 96) as i32;
                 let point = POINT { x: r.left + inset + ((width - 2 * inset) as f64 * fraction).round() as i32, y: r.top + height / 2 };
+                if focus.mask.as_ref().is_some_and(|mask| !mask.expose(point)) {
+                    return;
+                }
                 focus.uncover(point);
                 if WindowFromPoint(point) != core {
                     continue;
                 }
-                let Ok(hit) = self.0.ElementFromPoint(point) else { return };
-                if !self.0.CompareElements(&slider, &hit).is_ok_and(|same| same.as_bool()) {
+                let Ok(hit) = self.ui.ElementFromPoint(point) else { return };
+                if !self.ui.CompareElements(&slider, &hit).is_ok_and(|same| same.as_bool()) {
                     continue;
                 }
                 if !click(core, player, point) {

@@ -253,7 +253,14 @@ impl App {
             }
 
             Act::Media(c) => {
-                if c == media::Cmd::Toggle {
+                if let media::Cmd::Like(key, Some(was)) = c {
+                    // A library write can take several frames. The worker will
+                    // reconcile this immediately if the player refused it.
+                    if let Some(t) = self.st.track.as_mut().filter(|t| t.key == key && t.liked == Some(was)) {
+                        t.liked = Some(!was);
+                        self.dirty |= topic::MEDIA;
+                    }
+                } else if c == media::Cmd::Toggle {
                     // Do not wait for the player to answer.
                     if let Some(t) = &mut self.st.track {
                         (t.position, t.at, t.playing) = (t.now(), Instant::now(), !t.playing);

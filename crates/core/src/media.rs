@@ -1,4 +1,5 @@
 //! Matching a player to its mixer and interpreting the clocks exposed by players.
+use std::time::{Duration, Instant};
 
 /// Never pick the loudest session or a partial name for a volume change.
 pub fn mixer<'a>(source: &str, windows: impl Iterator<Item = (&'a str, &'a str)> + Clone, sessions: impl Iterator<Item = (&'a str, &'a str)> + Clone) -> Option<usize> {
@@ -42,13 +43,75 @@ pub fn seconds(label: &str) -> Option<f64> {
 /// The Store player exposes a whole-second clock and no track ID. Two releases
 /// with the same metadata can be saved independently, so don't guess on a tie.
 pub fn saved<'a>(artist: &str, duration: f64, tracks: impl Iterator<Item = (&'a str, i64, bool)>) -> Option<bool> {
-    let artist = artist.trim().to_lowercase();
-    if artist.is_empty() || duration <= 0.0 {
+    // The playback strip and the local library can list a duet in opposite orders.
+    let credits = |s: &str| {
+        let mut names: Vec<_> = s.split(", ").map(|n| n.trim().to_lowercase()).collect();
+        names.sort_unstable();
+        names
+    };
+    if artist.trim().is_empty() || duration <= 0.0 {
         return None;
     }
-    let mut matches = tracks.filter(|(name, millis, _)| (*millis as f64 / 1000.0 - duration).abs() < 1.0 && name.trim().to_lowercase() == artist);
+    let artist = credits(artist);
+    let mut matches = tracks.filter(|(name, millis, _)| (*millis as f64 / 1000.0 - duration).abs() < 1.0 && credits(name) == artist);
     let (_, _, liked) = matches.next()?;
     matches.all(|(_, _, other)| liked == other).then_some(liked)
+}
+
+/// An Invoke button toggles, so issuing it twice before a library write can
+/// undo the user's choice. Keep only the latest intent until the first write lands.
+#[derive(Default)]
+pub struct Likes(Option<Pending>);
+
+struct Pending {
+    key: u64,
+    sent: bool,
+    wanted: bool,
+    started: Instant,
+}
+
+impl Likes {
+    pub fn pending(&self, key: u64, now: Instant) -> bool {
+        self.0.as_ref().is_some_and(|p| p.key == key && now.duration_since(p.started) < Duration::from_secs(3))
+    }
+
+    pub fn queued(&self) -> bool {
+        self.0.as_ref().is_some_and(|p| p.sent != p.wanted)
+    }
+
+    /// A click carries the state shown when it was pressed. An unknown state
+    /// can be toggled, but can't safely be predicted.
+    pub fn update(&mut self, key: u64, saved: Option<bool>, click: Option<Option<bool>>, now: Instant, invoke: impl FnOnce() -> bool) -> Option<bool> {
+        let current = self.pending(key, now);
+        let wanted = if let Some(mut pending) = self.0.take().filter(|_| current) {
+            if click == Some(Some(pending.wanted)) {
+                pending.wanted = !pending.wanted;
+            }
+            // The Store player may publish a local change immediately, yet
+            // ignore the next Invoke while it is still syncing that change.
+            if saved != Some(pending.sent) || now.duration_since(pending.started) < Duration::from_millis(900) {
+                let shown = pending.wanted;
+                self.0 = Some(pending);
+                return Some(shown);
+            }
+            pending.wanted
+        } else {
+            let Some(expected) = click else { return saved };
+            if expected != saved {
+                return saved;
+            }
+            let Some(was) = expected else {
+                invoke();
+                return None;
+            };
+            !was
+        };
+        if saved == Some(wanted) || !invoke() {
+            return saved;
+        }
+        self.0 = Some(Pending { key, sent: wanted, wanted, started: now });
+        Some(wanted)
+    }
 }
 
 #[cfg(test)]
@@ -78,6 +141,65 @@ mod tests {
         assert_eq!(saved("Дуэт", 245.0, tracks.into_iter()), None);
         assert_eq!(saved("Дуэт", 249.0, [saved_track, ("Дуэт", 249_280, false)].into_iter()), None);
         assert_eq!(saved("", 249.0, tracks.into_iter()), None);
+        assert_eq!(saved("B, A", 235.0, [("A, B", 235_890, true)].into_iter()), Some(true));
+        assert_eq!(saved("B, C", 235.0, [("A, B", 235_890, true)].into_iter()), None);
+    }
+
+    #[test]
+    fn late_unlike_does_not_flash_or_toggle_twice() {
+        let mut likes = Likes::default();
+        let now = Instant::now();
+        let (on, off) = (Some(true), Some(false));
+        assert_eq!(likes.update(7, on, Some(on), now, || true), off);
+        for saved in [on, None, on, off] {
+            assert_eq!(likes.update(7, saved, None, now, || panic!()), off);
+        }
+        assert_eq!(likes.update(7, off, None, now + Duration::from_secs(1), || panic!()), off);
+        assert!(!likes.pending(7, now));
+        assert_eq!(likes.update(7, off, Some(on), now, || panic!()), off);
+    }
+
+    #[test]
+    fn opposite_click_waits_for_the_first_write() {
+        let mut likes = Likes::default();
+        let now = Instant::now();
+        let (on, off) = (Some(true), Some(false));
+        assert_eq!(likes.update(1, off, Some(off), now, || true), on);
+        assert_eq!(likes.update(1, off, Some(on), now, || panic!()), off);
+        assert!(likes.queued());
+        assert_eq!(likes.update(1, on, None, now + Duration::from_millis(74), || panic!()), off);
+        assert_eq!(likes.update(1, on, None, now + Duration::from_secs(1), || true), off);
+        assert!(!likes.queued());
+        assert_eq!(likes.update(1, off, None, now + Duration::from_secs(2), || panic!()), off);
+        assert!(!likes.pending(1, now));
+    }
+
+    #[test]
+    fn a_fast_local_confirmation_does_not_lose_the_second_press() {
+        let mut likes = Likes::default();
+        let now = Instant::now();
+        let (on, off) = (Some(true), Some(false));
+        assert_eq!(likes.update(1, off, Some(off), now, || true), on);
+        assert_eq!(likes.update(1, on, None, now + Duration::from_millis(74), || panic!()), on);
+        assert_eq!(likes.update(1, on, Some(on), now + Duration::from_millis(90), || panic!()), off);
+        assert!(likes.queued());
+        assert_eq!(likes.update(1, on, None, now + Duration::from_secs(1), || true), off);
+        assert_eq!(likes.update(1, on, None, now + Duration::from_millis(1600), || panic!()), off);
+        assert_eq!(likes.update(1, off, None, now + Duration::from_secs(2), || panic!()), off);
+        assert!(!likes.pending(1, now));
+    }
+
+    #[test]
+    fn refused_expired_or_replaced_likes_follow_the_library() {
+        let mut likes = Likes::default();
+        let now = Instant::now();
+        let (on, off) = (Some(true), Some(false));
+        assert_eq!(likes.update(7, on, Some(on), now, || false), on);
+        assert_eq!(likes.update(7, on, Some(on), now, || true), off);
+        assert_eq!(likes.update(7, on, None, now + Duration::from_secs(4), || panic!()), on);
+        assert_eq!(likes.update(7, on, Some(on), now, || true), off);
+        assert_eq!(likes.update(8, on, None, now, || panic!()), on);
+        assert!(!likes.pending(8, now));
     }
 
     #[test]
