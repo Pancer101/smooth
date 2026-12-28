@@ -393,8 +393,10 @@ impl<'a, 'p> Ui<'a, 'p> {
         s.value = v;
     }
     pub fn segments(&mut self, r: Rect, items: &[(String, bool, Act)]) {
+        self.segment_cells(r, items, r.inset(3.0, 3.0).columns(items.len(), 3.0));
+    }
+    pub fn segment_cells(&mut self, r: Rect, items: &[(String, bool, Act)], cells: Vec<Rect>) {
         self.p.fill(r, 12.0, self.c.well);
-        let cells = r.inset(3.0, 3.0).columns(items.len(), 3.0);
         for ((label, on, act), cell) in items.iter().zip(cells) {
             if *on {
                 self.p.fill(cell, 9.5, self.c.raised);

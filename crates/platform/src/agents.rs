@@ -2,7 +2,7 @@
 use crate::sqlite::Db;
 use crate::util::{now, process_path, text};
 use crate::wins::Win;
-use smooth_core::agents::{self, Agent, AntigravityRow, Row, Source, PANEL_RECENT};
+use smooth_core::agents::{self, Agent, AntigravityRow, Phase, Row, Service, Source, PANEL_RECENT};
 use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
 use std::fs::File;
@@ -295,8 +295,16 @@ fn read_head_and_tail(path: &Path, head_bytes: usize, tail_bytes: usize) -> Opti
     Some(out)
 }
 
-fn codex_home() -> Option<PathBuf> {
+pub fn codex_home() -> Option<PathBuf> {
     std::env::var_os("CODEX_HOME").filter(|p| !p.is_empty()).map(PathBuf::from).or_else(|| Some(home_dir()?.join(".codex")))
+}
+
+pub fn codex_index() -> Option<String> {
+    let path = codex_home()?.join("session_index.jsonl");
+    if path.metadata().ok()?.len() > 16 << 20 {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
 }
 
 fn claude_home() -> Option<PathBuf> {
@@ -352,35 +360,189 @@ fn scan_claude(cutoff: i64, ts: i64, pids: &LivePids, skip: &HashSet<String>) ->
             let text = read_head_and_tail(&f, 8 << 10, 64 << 10)?;
             let mut a = agents::claude_session(&text, &fallback_id, "", m, ts, pids.claude)?;
             if pids.claude_vscode {
-                a.source = Source::Standalone { tool: "VS Code".into(), pid: if pids.code != 0 { pids.code } else { pids.claude } };
+                a.source = Source::Standalone { tool: "VS Code".into(), pid: if pids.code != 0 { pids.code } else { pids.claude }, codex: false };
             }
             Some(a)
         })
         .collect()
 }
 
-fn scan_codex(cutoff: i64, ts: i64, pid: u32, skip: &HashSet<String>) -> Vec<Agent> {
-    let Some(root) = codex_home().map(|d| d.join("sessions")) else { return vec![] };
+// An open rollout can retain yesterday's modification time on Windows. The desktop
+// index advances with each turn, even for a chat created outside the last few days.
+const CODEX_RECENT: &CStr = c"SELECT id, rollout_path, updated_at FROM threads
+    WHERE archived = 0 AND updated_at >= ?1 ORDER BY updated_at DESC LIMIT 12";
+
+// Desktop read receipts belong to conversations, independently of Windows toasts.
+// Always include unread results, even if they fell outside the recent rollout scan.
+const CODEX_THREADS: &CStr = c"
+    SELECT t.id, t.rollout_path, t.updated_at,
+           CASE WHEN r.thread_id IS NOT NULL THEN r.first_unread_turn IS NOT NULL END,
+           substr(t.title, 1, 160), t.cwd
+    FROM threads t LEFT JOIN thread_read_receipts r ON r.thread_id = t.id
+    WHERE t.archived = 0 AND (t.thread_source IS NULL OR t.thread_source = 'user')
+      AND (t.updated_at >= ?1 OR r.first_unread_turn IS NOT NULL)
+    ORDER BY t.updated_at DESC";
+const CODEX_TURN: &CStr = c"SELECT status FROM thread_turns WHERE thread_id = ?1 ORDER BY rollout_ordinal DESC LIMIT 1";
+
+fn indexed_rollout(root: &Path, id: &str, path: &str) -> Option<PathBuf> {
+    let path = Path::new(path.strip_prefix(r"\\?\").unwrap_or(path));
+    let relative = path.strip_prefix(root).ok()?;
+    let mut parts = relative.components();
+    for len in [4, 2, 2] {
+        let part = parts.next()?.as_os_str().to_str()?;
+        if part.len() != len || !part.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+    }
+    let name = parts.next()?.as_os_str().to_str()?;
+    if parts.next().is_some() || !name.starts_with("rollout-") || !name.ends_with(&format!("-{id}.jsonl")) || name.contains(':') {
+        return None;
+    }
+    Some(root.join(relative))
+}
+
+fn recent_codex(root: &Path, cutoff: i64) -> Vec<(i64, PathBuf)> {
+    let db = root.parent().map(|home| home.join("state_5.sqlite")).and_then(|path| Db::open(&path));
+    if let Some(rows) = db.and_then(|db| db.rows(CODEX_RECENT, cutoff)) {
+        let indexed: Vec<_> = rows
+            .into_iter()
+            .filter_map(|row| {
+                let [id, path, updated] = row.as_slice() else { return None };
+                let path = indexed_rollout(root, id, path)?;
+                path.is_file().then_some((updated.parse().ok()?, path))
+            })
+            .collect();
+        if !indexed.is_empty() {
+            return indexed;
+        }
+    }
+    // Older versions and standalone clients can have only the filesystem index.
     let newest = |p: &Path| {
         let mut v: Vec<PathBuf> = std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect();
         v.sort();
         v.reverse();
         v
     };
-    let days = newest(&root).into_iter().take(2).flat_map(|y| newest(&y).into_iter().take(2)).flat_map(|m| newest(&m).into_iter().take(3));
+    let days = newest(root).into_iter().take(2).flat_map(|y| newest(&y).into_iter().take(2)).flat_map(|m| newest(&m).into_iter().take(3));
     let mut files: Vec<(i64, PathBuf)> =
         days.take(4).flat_map(|d| newest(&d)).filter(|f| f.extension().is_some_and(|e| e == "jsonl")).filter_map(|f| Some((mtime_secs(&f)?, f))).filter(|(m, _)| *m >= cutoff).collect();
     files.sort_by_key(|f| std::cmp::Reverse(f.0));
     files.truncate(6);
     files
+}
+
+fn codex_rollout(path: &Path, fallback_id: &str, updated: i64, ts: i64, pid: u32) -> Option<Agent> {
+    let text = read_head_and_tail(path, 12 << 10, 64 << 10)?;
+    agents::codex_session(&text, fallback_id, updated, ts, pid)
+}
+
+fn desktop_codex(root: &Path, cutoff: i64, ts: i64, pid: u32, skip: &HashSet<String>) -> Option<Vec<Agent>> {
+    let home = root.parent()?;
+    let threads = Db::open(&home.join("state_5.sqlite"))?.rows(CODEX_THREADS, cutoff)?;
+    let history = Db::open(&home.join("thread_history_1.sqlite"));
+    let mut list = Vec::new();
+    for row in threads {
+        let [id, path, updated, receipt, title, cwd] = row.as_slice() else { continue };
+        let Ok(updated_at) = updated.parse() else { continue };
+        if skip.contains(id) {
+            continue;
+        }
+        let unread = match receipt.as_str() {
+            "1" => Some(true),
+            "0" => Some(false),
+            _ => None,
+        };
+        // Paginated chats can lack a local rollout. Check the last turn, since
+        // an older unread response can coexist with a new run in the same chat.
+        let status = unread.and_then(|_| history.as_ref()?.rows_text(CODEX_TURN, id)?.pop()?.pop());
+        if status.as_deref() == Some("completed") {
+            list.push(Agent {
+                id: id.clone(),
+                title: agents::short_title(title),
+                project: agents::path_name(cwd),
+                detail: String::new(),
+                run: String::new(),
+                phase: Phase::Done,
+                unread,
+                service: Service::OpenAi,
+                provider: Service::OpenAi.name().into(),
+                source: Source::Standalone { tool: "Codex".into(), pid, codex: true },
+                updated_at,
+            });
+            continue;
+        }
+        let Some(file) = indexed_rollout(root, id, path) else { continue };
+        let Some(mut agent) = codex_rollout(&file, id, updated_at, ts, pid) else { continue };
+        if &agent.id != id {
+            continue;
+        }
+        if agent.phase == Phase::Done && status.is_some() {
+            // The previous completion can still be the last item in the file.
+            agent.phase = match status.as_deref() {
+                Some("inProgress") if ts.saturating_sub(updated_at) <= 300 => Phase::Working,
+                Some("failed") => Phase::Failed,
+                _ => Phase::Idle,
+            };
+        }
+        agent.unread = unread;
+        list.push(agent);
+    }
+    Some(list)
+}
+
+#[test]
+fn codex_receipts_keep_old_unread_results_and_exclude_helpers() {
+    let db = Db::open(Path::new(":memory:")).unwrap();
+    let query = std::ffi::CString::new(format!(
+        "WITH threads(id, rollout_path, updated_at, title, cwd, archived, thread_source) AS (VALUES
+            ('old', '', 1, 'Same', '', 0, 'user'),
+            ('read', '', 2, 'Same', '', 0, 'user'),
+            ('recent', '', 12, 'Same', '', 0, 'user'),
+            ('archived', '', 13, '', '', 1, 'user'),
+            ('helper', '', 14, '', '', 0, 'subagent'),
+            ('check', '', 15, '', '', 0, 'guardian_review')),
+         thread_read_receipts(thread_id, first_unread_turn) AS (VALUES
+            ('old', 'turn1'), ('read', NULL), ('recent', NULL), ('archived', 'turn2'))
+         {}",
+        CODEX_THREADS.to_str().unwrap()
+    ))
+    .unwrap();
+    let rows = db.rows(&query, 10).unwrap();
+    assert_eq!(rows, [["recent", "", "12", "0", "Same", ""], ["old", "", "1", "1", "Same", ""]]);
+    let turns = std::ffi::CString::new(format!(
+        "WITH thread_turns(thread_id, status, rollout_ordinal) AS (VALUES
+            ('old', 'completed', 10), ('old', 'inProgress', 12), ('other', 'completed', 13))
+         {}",
+        CODEX_TURN.to_str().unwrap()
+    ))
+    .unwrap();
+    assert_eq!(db.rows_text(&turns, "old").unwrap(), [["inProgress"]]);
+}
+
+#[test]
+fn codex_index_stays_within_the_expected_rollout_tree() {
+    let root = Path::new(r"C:\Codex\sessions");
+    let path = r"C:\Codex\sessions\2026\12\21\rollout-2026-12-21T12-00-00-abc.jsonl";
+    assert_eq!(indexed_rollout(root, "abc", path), Some(PathBuf::from(path)));
+    assert_eq!(indexed_rollout(root, "abc", &format!(r"\\?\{path}")), Some(PathBuf::from(path)));
+    assert_eq!(indexed_rollout(root, "other", path), None);
+    assert_eq!(indexed_rollout(root, "abc", &path.replace("2026", "..")), None);
+    assert_eq!(indexed_rollout(root, "abc", &path.replace("sessions", "elsewhere")), None);
+}
+
+fn scan_codex(cutoff: i64, ts: i64, pid: u32, skip: &HashSet<String>) -> Vec<Agent> {
+    let Some(root) = codex_home().map(|d| d.join("sessions")) else { return vec![] };
+    if let Some(threads) = desktop_codex(&root, cutoff, ts, pid, skip) {
+        return threads;
+    }
+    recent_codex(&root, cutoff)
         .into_iter()
         .filter_map(|(m, f)| {
             let fallback_id = f.file_stem()?.to_string_lossy().into_owned();
             if skip.contains(&fallback_id) {
                 return None;
             }
-            let text = read_head_and_tail(&f, 12 << 10, 64 << 10)?;
-            let a = agents::codex_session(&text, &fallback_id, m, ts, pid)?;
+            let a = codex_rollout(&f, &fallback_id, m, ts, pid)?;
             (!skip.contains(&a.id)).then_some(a)
         })
         .collect()
@@ -616,5 +778,11 @@ pub fn read_all(include_standalone: bool) -> Option<Vec<Agent>> {
     if t3_rows.is_none() && standalone.is_empty() {
         return None;
     }
-    Some(agents::merge(t3_agents, standalone, &t3_sessions))
+    let mut rows = agents::merge(t3_agents, standalone, &t3_sessions);
+    if rows.iter().any(|a| matches!(a.source, Source::Standalone { codex: true, .. })) {
+        if let Some(index) = codex_index() {
+            agents::apply_codex_titles(&mut rows, &index);
+        }
+    }
+    Some(rows)
 }

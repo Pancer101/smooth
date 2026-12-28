@@ -14,6 +14,8 @@ use smooth_platform::wins::Win;
 const PAD: f32 = 18.0;
 const TOP: usize = 6;
 const TRANSPORT: f32 = 44.0;
+const AI_TABS: f32 = 44.0;
+const AI_HEADER: f32 = 34.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
 
@@ -31,12 +33,17 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
-            Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
-            Island::Agents => {
-                let w = if st.agents_compact { 368.0 } else { 416.0 };
-                let foot = if t3_available(st) { 44.0 } else { 0.0 };
-                let body = (agents_height(st) - 10.0).max(if st.agents_compact { 58.0 } else { 160.0 });
-                (w, (PAD * 2.0 + 34.0 + body + foot).min(max).min(640.0))
+            Island::Ai => {
+                let body = match st.ai_tab {
+                    AiTab::Limits if plans(st).next().is_none() => 210.0,
+                    AiTab::Limits => plans_height(st) - 10.0,
+                    AiTab::Agents => {
+                        let foot = if t3_available(st) { 44.0 } else { 0.0 };
+                        (agents_height(st) - 10.0).max(if st.agents_compact { 58.0 } else { 160.0 }) + foot
+                    }
+                    AiTab::Notes => (st.ai_notes().count() as f32 * super::home::row_height(Tab::Notes)).max(150.0),
+                };
+                (420.0, (PAD * 2.0 + AI_TABS + AI_HEADER + body).min(max).min(620.0))
             }
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
@@ -137,8 +144,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             a.cut_top(6.0);
             ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
         }
-        Island::Ai => limits(ui, a),
-        Island::Agents => agents_panel(ui, a),
+        Island::Ai => ai_panel(ui, a),
         Island::Github => github(ui, a),
         Island::ScreenTime => screen(ui, a),
         Island::Wallpaper => {
@@ -288,15 +294,50 @@ fn plans_height(st: &State) -> f32 {
     plans(st).map(|p| plan_height(p, utc(st))).sum()
 }
 
-fn limits(ui: &mut Ui, mut a: Rect) {
+fn ai_panel(ui: &mut Ui, mut a: Rect) {
     let st = ui.st;
+    let tasks = st.agents.iter().flatten().filter(|a| a.phase.active() || a.unread_completion()).count();
+    let notes = st.ai_notes().count();
+    let tabs = [(AiTab::Limits, tr("AI limits"), 0), (AiTab::Agents, tr("Agents"), tasks), (AiTab::Notes, tr("Notifications"), notes)];
+    let items = tabs.map(|(tab, name, n)| {
+        let label = if n > 0 { format!("{name}  {n}") } else { name.into() };
+        (label, st.ai_tab == tab, Act::AiTab(tab))
+    });
+    // Long translations and multiple digits can make the notifications tab wider.
+    let strip = a.cut_top(36.0);
+    let mut inner = strip.inset(3.0, 3.0);
+    let cell = (inner.w - 6.0) / 3.0;
+    let last = (ui.p.measure(&items[2].0, 12.5, 600) + 18.0).clamp(cell, inner.w * 0.46);
+    let notes_tab = inner.cut_right(last);
+    inner.cut_right(3.0);
+    let mut cells = inner.columns(2, 3.0);
+    cells.push(notes_tab);
+    ui.segment_cells(strip, &items, cells);
+    a.cut_top(AI_TABS - 36.0);
     let gear = rect(a.right() - 26.0, a.y - 3.0, 30.0, 30.0);
+    let settings = if st.ai_tab == AiTab::Notes { Page::Alerts } else { Page::Ai };
+    ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(settings)));
+    let subtitle = rect(a.x + 5.0, a.y, a.w - 40.0, 24.0);
+    match st.ai_tab {
+        AiTab::Agents => return agents_panel(ui, a),
+        AiTab::Notes => {
+            let summary = ai_note_summary(st).unwrap_or_default();
+            ui.text(&summary, subtitle, 12.5, 400, ui.c.dim);
+            a.cut_top(AI_HEADER);
+            if st.notes_denied {
+                ui.empty(a, g::BELL, tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"));
+            } else if notes == 0 {
+                ui.empty(a, g::BELL, tr("No notifications"), tr("Enjoy the quiet"));
+            } else {
+                ui.out.body = Some((a, notes as f32 * super::home::row_height(Tab::Notes)));
+            }
+            return;
+        }
+        AiTab::Limits => {}
+    }
     let what = if st.cfg.ai.count == Count::Left { tr("what is left") } else { tr("what is used") };
-    let w = ui.p.measure(tr("AI limits"), 15.0, 600) + 9.0;
-    ui.text(what, rect(a.x + w, a.y + 1.0, a.w - w - 30.0, 24.0), 12.5, 400, ui.c.faint);
-    title(ui, &mut a, tr("AI limits"), "");
-    ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Ai)));
-    a.cut_top(4.0);
+    ui.text(&capital(what), subtitle, 12.5, 400, ui.c.dim);
+    a.cut_top(AI_HEADER);
     if plans(st).next().is_none() {
         let foot = a.cut_bottom(36.0);
         ui.empty(a, g::BOLT, tr("No numbers yet"), tr("Choose where they should come from"));
@@ -369,7 +410,6 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
 
 const AGENT_ROW: f32 = 44.0;
 const AGENT_ROW_PREVIEW: f32 = 60.0;
-const AGENT_MAX_ROWS: usize = 4;
 
 fn t3_available(st: &State) -> bool {
     st.found.t3.is_some()
@@ -393,7 +433,7 @@ fn service_card_height(items: &[&Agent]) -> f32 {
     if items.is_empty() {
         48.0 + 10.0
     } else {
-        let rows: f32 = items.iter().take(AGENT_MAX_ROWS).map(|a| agent_row_height(a)).sum();
+        let rows: f32 = items.iter().map(|a| agent_row_height(a)).sum();
         22.0 + HEAD + rows + 10.0
     }
 }
@@ -423,18 +463,18 @@ fn agents_panel(ui: &mut Ui, mut a: Rect) {
     let sum = agent_summary(all, now);
     let waiting: usize = sum.iter().map(|s| s.waiting).sum();
     let working: usize = sum.iter().map(|s| s.working).sum();
+    let unread = st.unread_completions();
     let (status_text, status_col) = if waiting > 0 {
         (plural(waiting as u64, "agent waits for you", "agents wait for you"), c.warn)
     } else if working > 0 {
         (plural(working as u64, "agent at work", "agents at work"), c.accent)
+    } else if unread > 0 {
+        (format!("{}  {unread}", tr("Unread")), c.accent)
     } else {
         (tr("All quiet").to_string(), c.faint)
     };
     let compact_btn = rect(a.right() - 58.0, a.y - 3.0, 30.0, 30.0);
-    let gear = rect(a.right() - 26.0, a.y - 3.0, 30.0, 30.0);
-    let w = ui.p.measure(tr("Agents"), 15.0, 600) + 9.0;
-    ui.text(&status_text, rect(a.x + w, a.y + 1.0, (a.w - w - 66.0).max(0.0), 24.0), 12.5, 400, status_col);
-    title(ui, &mut a, tr("Agents"), "");
+    ui.text(&status_text, rect(a.x + 5.0, a.y, a.w - 70.0, 24.0), 12.5, 400, status_col);
     let compact_label = if st.agents_compact { tr("Show all services") } else { tr("Compact view") };
     if st.agents_compact {
         ui.p.fill(compact_btn, compact_btn.h / 2.0, c.accent.alpha(0.18));
@@ -445,8 +485,7 @@ fn agents_panel(ui: &mut Ui, mut a: Rect) {
     let cs = ui.spot(compact_btn, compact_label, compact_btn.h / 2.0, Act::ToggleAgentsCompact);
     cs.role = Role::Toggle(st.agents_compact);
     cs.tip = Some(compact_label.into());
-    ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Bar)));
-    a.cut_top(4.0);
+    a.cut_top(AI_HEADER);
     if t3_available(st) {
         let foot = a.cut_bottom(34.0);
         a.cut_bottom(10.0);
@@ -456,6 +495,20 @@ fn agents_panel(ui: &mut Ui, mut a: Rect) {
         ui.button(cols[1], Some(mini_glyph), mini_label, mini_kind, Act::ToggleMiniT3);
     }
     ui.out.body = Some((a, agents_height(st)));
+}
+
+fn agent_action(a: &Agent) -> Act {
+    match &a.source {
+        Source::T3Code => Act::Agent(a.id.clone()),
+        Source::Standalone { tool, pid, codex } => {
+            if *codex {
+                if let Some(url) = smooth_core::toast::codex_url(&a.id) {
+                    return Act::CodexThread(url);
+                }
+            }
+            Act::FocusAgent { pid: *pid, tool: tool.clone() }
+        }
+    }
 }
 
 fn service_card(ui: &mut Ui, r: Rect, s: &ServiceStatus, items: &[&Agent], now: i64) {
@@ -482,28 +535,36 @@ fn service_card(ui: &mut Ui, r: Rect, s: &ServiceStatus, items: &[&Agent], now: 
     ui.right(&state, h.cut_right(sw), 12.0, if s.phase.active() { 600 } else { 400 }, state_col);
     let name = if s.label == "Other" { tr("Other") } else { s.label.as_str() };
     ui.text(name, h, 14.0, 600, if items.is_empty() && s.phase == Phase::Idle { c.dim } else { c.text });
-    for a in items.iter().take(AGENT_MAX_ROWS) {
+    for a in items {
         let rh = agent_row_height(a);
         let has_detail = rh > AGENT_ROW;
         let row = q.cut_top(rh).inset(0.0, 2.0);
-        let act = match &a.source {
-            Source::T3Code => Act::Agent(a.id.clone()),
-            Source::Standalone { tool, pid } => Act::FocusAgent { pid: *pid, tool: tool.clone() },
-        };
-        let label = format!("{}: {}", a.title, doing(a.phase));
-        ui.spot(row, &label, 10.0, act);
+        let act = agent_action(a);
+        let unread = a.unread_completion();
+        let status = if unread { format!("{} · {}", doing(a.phase), tr("Unread")) } else { doing(a.phase).into() };
+        let label = format!("{}: {status}", a.title);
+        let spot = ui.spot(row, &label, 10.0, act);
+        if !a.title.is_empty() {
+            spot.tip = Some(if unread { label } else { a.title.clone() });
+        }
         let mut inner = row.inset(6.0, 3.0);
         let d = inner.cut_left(14.0);
-        ui.p.circle(d.cx(), d.y + 10.0, 3.2, phase_color(&c, a.phase));
+        if !unread {
+            ui.p.circle(d.cx(), d.y + 10.0, 3.2, phase_color(&c, a.phase));
+        }
         inner.cut_left(4.0);
         let mut top = inner.cut_top(18.0);
+        if unread {
+            let dot = top.cut_right(16.0);
+            unread_dot(ui, dot.right() - 4.0, dot.cy());
+        }
         if !a.phase.active() && a.updated_at > 0 && now > a.updated_at {
             let age = tr("{} ago").replace("{}", &span(now - a.updated_at));
             let aw = ui.p.measure(&age, 11.5, 400) + 4.0;
             ui.right(&age, top.cut_right(aw), 11.5, 400, c.faint);
         }
         let title_text = if a.title.is_empty() { a.source_name() } else { a.title.as_str() };
-        ui.text(title_text, top, 13.0, if a.phase.active() { 600 } else { 400 }, c.text);
+        ui.text(title_text, top, 13.0, if a.phase.active() || unread { 600 } else { 400 }, c.text);
         let sub = [doing(a.phase), a.project.as_str(), a.source_name()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
         let sub_col = if a.phase.waits() {
             c.warn
@@ -685,14 +746,19 @@ pub fn body(ui: &mut Ui, w: &What) {
     let st = ui.st;
     let mut a = ui.p.area();
     if *w == What::Widget(Island::Ai) {
-        let all: Vec<_> = plans(st).cloned().collect();
-        for p in &all {
-            let r = a.cut_top(plan_height(p, utc(st)));
-            plan(ui, rect(r.x, r.y, r.w, r.h - 10.0), p);
+        if st.ai_tab == AiTab::Limits {
+            for p in plans(st) {
+                let r = a.cut_top(plan_height(p, utc(st)));
+                plan(ui, rect(r.x, r.y, r.w, r.h - 10.0), p);
+            }
+            return;
         }
-        return;
-    }
-    if *w == What::Widget(Island::Agents) {
+        if st.ai_tab == AiTab::Notes {
+            for (_, n) in st.ai_notes() {
+                super::home::note_row(ui, a.cut_top(super::home::row_height(Tab::Notes)), n);
+            }
+            return;
+        }
         let all = st.agents.as_deref().unwrap_or(&[]);
         let now = utc(st);
         let list = visible_services(st, now);
@@ -793,10 +859,45 @@ mod tests {
     }
 
     #[test]
+    fn codex_rows_open_their_own_chat_even_when_titles_match() {
+        let session = |id: &str| smooth_core::agents::codex_session(r#"{"type":"event_msg","payload":{"type":"user_message","message":"Same title"}}"#, id, 100, 101, 42).unwrap();
+        let first = session("12345678-1234-1234-1234-123456789abc");
+        let mut second = session("rollout-2026-12-26T12-34-44-12345678-1234-1234-1234-123456789abd");
+        assert_eq!(first.title, second.title);
+        assert!(matches!(agent_action(&first), Act::CodexThread(url) if url == "codex://threads/12345678-1234-1234-1234-123456789abc"));
+        assert!(matches!(agent_action(&second), Act::CodexThread(url) if url == "codex://threads/12345678-1234-1234-1234-123456789abd"));
+        assert!(matches!(agent_action(&session("bad/id?route")), Act::FocusAgent { pid: 42, .. }));
+        second.source = Source::Standalone { tool: "VS Code".into(), pid: 10, codex: false };
+        assert!(matches!(agent_action(&second), Act::FocusAgent { pid: 10, .. }));
+        second.source = Source::T3Code;
+        assert!(matches!(agent_action(&second), Act::Agent(id) if id == second.id));
+    }
+
+    #[test]
+    fn unread_codex_result_leaves_compact_list_only_after_receipt_changes() {
+        let mut st = example();
+        st.agents_compact = true;
+        let id = "12345678-1234-1234-1234-123456789abc";
+        let mut task = smooth_core::agents::codex_session(r#"{"type":"event_msg","payload":{"type":"task_complete"}}"#, id, 100, 101, 42).unwrap();
+        task.unread = Some(true);
+        st.agents = Some(vec![task]);
+        let now = 100_000;
+        let services = visible_services(&st, now);
+        assert_eq!(services.len(), 1);
+        let items = visible_for(st.agents.as_ref().unwrap(), &services[0], now);
+        assert_eq!(items.len(), 1);
+        assert!(matches!(agent_action(items[0]), Act::CodexThread(url) if url == format!("codex://threads/{id}")));
+        assert!(items[0].unread_completion());
+        st.agents.as_mut().unwrap()[0].unread = Some(false);
+        assert!(visible_services(&st, now).is_empty());
+    }
+
+    #[test]
     fn agents_panel_grows_with_active_services_and_caps_height() {
         let mut st = example();
         let ctx = Ctx { w: 1366.0, h: 768.0, monitor: 1, apps: 1 };
-        let idle = size(&st, ctx, &What::Widget(Island::Agents)).1;
+        st.ai_tab = AiTab::Agents;
+        let idle = size(&st, ctx, &What::Widget(Island::Ai)).1;
         st.agents = Some(vec![Agent {
             id: "a1".into(),
             title: "Build widget".into(),
@@ -806,10 +907,11 @@ mod tests {
             phase: Phase::Working,
             service: smooth_core::agents::Service::Claude,
             provider: "Claude".into(),
+            unread: None,
             source: Source::T3Code,
             updated_at: 0,
         }]);
-        let busy = size(&st, ctx, &What::Widget(Island::Agents)).1;
+        let busy = size(&st, ctx, &What::Widget(Island::Ai)).1;
         assert!(busy > idle);
         assert!(busy <= 620.0);
     }

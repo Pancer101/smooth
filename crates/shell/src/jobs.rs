@@ -453,7 +453,7 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
             all.extend(std::fs::read_to_string(&f).ok().and_then(|t| usage::claude(&t, age(&f)?)));
             all.extend(app.and_then(claude_app));
         }
-        let home = cfg.codex.then(codex_home).flatten();
+        let home = cfg.codex.then(os::agents::codex_home).flatten();
         let codex_since = home.as_ref().and_then(|p| age(&p.join("auth.json")));
         if let Some(home) = &home {
             all.extend(codex(home.join("sessions"), codex_since));
@@ -520,6 +520,13 @@ fn claude_app(f: Dated) -> Option<Plan> {
     }
     usage::claude_app(&kept.as_ref()?.1, os::util::now())
 }
+/// Called on a worker so waiting for the Codex window never blocks the bar.
+pub fn open_codex_thread(url: &str, window: Option<(isize, u32)>) -> bool {
+    match window {
+        Some((h, pid)) => os::wins::open_thread(url, h, pid),
+        None => os::util::open(url),
+    }
+}
 /// Resolve a click off the UI thread. Never pass arbitrary notification arguments
 /// to an executable. Only consult the local title index for the Codex app id
 /// when reading Codex data is enabled.
@@ -531,14 +538,10 @@ pub fn open_note(link: &Link, note: os::notify::Note, sender: String, window: Op
             if !read_codex || !codex {
                 return None;
             }
-            let path = codex_home()?.join("session_index.jsonl");
-            if path.metadata().ok()?.len() > 16 << 20 {
-                return None;
-            }
-            smooth_core::toast::codex_thread(&std::fs::read_to_string(path).ok()?, &note.title)
+            smooth_core::toast::codex_thread(&os::agents::codex_index()?, &note.title)
         });
         let opened = match (target.as_deref(), window) {
-            (Some(url), Some((h, pid))) if codex && url.starts_with("codex://threads/") => os::wins::open_thread(url, h, pid),
+            (Some(url), window) if codex && url.starts_with("codex://threads/") => open_codex_thread(url, window),
             (target, window) => target.is_some_and(os::util::open) || window.is_some_and(|(h, pid)| os::wins::bring_sender(h, pid)),
         };
         let opened = opened || os::apps::open_sender(&sender);
@@ -546,9 +549,6 @@ pub fn open_note(link: &Link, note: os::notify::Note, sender: String, window: Op
     });
 }
 
-fn codex_home() -> Option<PathBuf> {
-    std::env::var_os("CODEX_HOME").filter(|p| !p.is_empty()).map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".codex")))
-}
 fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
     use std::io::{Read, Seek, SeekFrom};
     // Year, month, day: the newest folders are the last ones by name.

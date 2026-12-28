@@ -754,7 +754,7 @@ impl App {
                 self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
             }
             Tick::Agents if self.st.cfg.reads_agents() => {
-                let standalone = self.st.cfg.bar.order.contains(&Island::Agents) && self.st.cfg.bar.standalone_agents;
+                let standalone = self.st.cfg.bar.order.contains(&Island::Ai) && self.st.cfg.bar.standalone_agents;
                 let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
                 let standalone_due = standalone && self.standalone_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(3));
                 if now != self.agents_at || standalone_due {
@@ -2014,8 +2014,8 @@ impl App {
             }
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
-            What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
-            What::Widget(Island::Agents) => {
+            What::Widget(Island::Ai) => {
+                self.after(Tick::Limits, 0);
                 self.agents_at = None;
                 self.standalone_at = None;
                 self.after(Tick::Agents, 0);
@@ -2627,7 +2627,7 @@ impl App {
         if was.reads_agents() != now.reads_agents()
             || was.alerts.agents != now.alerts.agents
             || was.bar.standalone_agents != now.bar.standalone_agents
-            || was.bar.order.contains(&Island::Agents) != now.bar.order.contains(&Island::Agents)
+            || was.bar.order.contains(&Island::Ai) != now.bar.order.contains(&Island::Ai)
         {
             self.agents_at = None;
             self.standalone_at = None;

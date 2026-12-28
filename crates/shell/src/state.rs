@@ -110,6 +110,14 @@ pub enum Tab {
     Notes,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AiTab {
+    #[default]
+    Limits,
+    Agents,
+    Notes,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
     Search,
@@ -217,6 +225,7 @@ pub enum Act {
     TimerPause,
     TimerStop,
     Tab(Tab),
+    AiTab(AiTab),
     /// Copy it and put it where the user was writing.
     Paste(u64),
     StashCopy(u64),
@@ -231,6 +240,7 @@ pub enum Act {
     NoteOpen(u32),
     /// Show a thread of T3 Code.
     Agent(String),
+    CodexThread(String),
     /// Focus the window running a standalone coding agent.
     FocusAgent {
         pid: u32,
@@ -509,6 +519,7 @@ pub struct State {
 
     // The interface itself.
     pub tab: Tab,
+    pub ai_tab: AiTab,
     pub day: Date,
     pub month: bool,
     pub drafts: BTreeMap<Field, TextBox>,
@@ -612,6 +623,7 @@ impl State {
             recent: vec![],
             timer: None,
             tab: Tab::Stash,
+            ai_tab: AiTab::default(),
             day: Date::of(now),
             month: false,
             drafts: Default::default(),
@@ -673,6 +685,14 @@ impl State {
     pub fn notification(&self, id: u32) -> Option<&os::notify::Note> {
         self.notes.iter().chain(self.toast.iter().map(|t| &t.note)).chain(self.notif_islands.iter().map(|i| &i.toast.note)).find(|n| n.id == id)
     }
+    /// Only the Windows list owns notifications. Pills and islands can show copies.
+    pub fn ai_notes(&self) -> impl Iterator<Item = (&'static str, &os::notify::Note)> {
+        self.notes.iter().filter_map(|n| Some((smooth_core::toast::ai_sender(&n.aumid, &n.app)?, n)))
+    }
+    /// One dot per finished chat with an unread response, independent of Windows notifications.
+    pub fn unread_completions(&self) -> usize {
+        self.agents.iter().flatten().filter(|a| a.unread_completion()).count()
+    }
     /// The app behind a notification. Some programs send theirs under a name of their own.
     pub fn sender(&self, n: &os::notify::Note) -> String {
         let (id, name) = (&n.aumid, &n.app);
@@ -681,16 +701,23 @@ impl State {
         app.or_else(|| self.apps.iter().find(|a| !name.is_empty() && a.name.eq_ignore_ascii_case(name))).map_or(id, |a| &a.id).clone()
     }
     pub fn notification_window(&self, note: &os::notify::Note, sender: &str) -> Option<(isize, u32)> {
+        self.sender_window(sender, &note.aumid, &note.title)
+    }
+    pub fn codex_window(&self) -> Option<(isize, u32)> {
+        let id = smooth_core::toast::CODEX_APP;
+        self.sender_window(id, id, "")
+    }
+    fn sender_window(&self, sender: &str, aumid: &str, title: &str) -> Option<(isize, u32)> {
         if sender.is_empty() {
             return None;
         }
         let matches = |w: &&os::wins::Win| {
             self.owner.get(&w.hwnd).is_some_and(|id| id.eq_ignore_ascii_case(sender))
-                || !w.aumid.is_empty() && (w.aumid.eq_ignore_ascii_case(&note.aumid) || w.aumid.eq_ignore_ascii_case(sender))
+                || !w.aumid.is_empty() && (w.aumid.eq_ignore_ascii_case(aumid) || w.aumid.eq_ignore_ascii_case(sender))
                 || w.exe.eq_ignore_ascii_case(sender)
         };
         let wins: Vec<_> = self.wins.iter().filter(matches).collect();
-        let title = note.title.trim().to_lowercase();
+        let title = title.trim().to_lowercase();
         if !title.is_empty() {
             let mut titled = wins.iter().filter(|w| w.title.to_lowercase().contains(&title));
             if let Some(w) = titled.next().filter(|_| titled.next().is_none()) {
@@ -938,6 +965,7 @@ mod tests {
             phase: Phase::Approval,
             service: smooth_core::agents::Service::Claude,
             provider: "Claude".into(),
+            unread: None,
             source: smooth_core::agents::Source::T3Code,
             updated_at: 0,
         }]);

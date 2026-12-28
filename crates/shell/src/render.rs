@@ -6,7 +6,7 @@ use crate::{layout, views};
 use smooth_compose::{Bitmap, Gfx, Painter};
 use smooth_core::agents::{Agent, Phase, Service, Source};
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::config::{Agents, AgentsShows, CloseMotion, Config, Island, WindowMotion};
+use smooth_core::config::{Agents, CloseMotion, Config, Island, WindowMotion};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
@@ -94,6 +94,26 @@ pub fn run(args: &[String]) -> Result<()> {
 }
 
 fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
+    if matches!(name, "bar-ai-icons" | "agents-bar" | "agents-dots" | "widget-ai" | "widget-agents" | "compact-agents" | "ai-notes") {
+        let now = views::bar::utc(st);
+        for (id, app, title, body) in
+            [(3, "Claude", "Design review", "Ready for review"), (4, "Codex", "Fix SQLite WAL timestamp check", "Tests passed"), (5, "Codex", "Update the launcher", "Changes are ready")]
+        {
+            st.notes.insert(
+                0,
+                os::notify::Note {
+                    id,
+                    app: app.into(),
+                    aumid: if app == "Codex" { smooth_core::toast::CODEX_APP.into() } else { app.into() },
+                    title: title.into(),
+                    body: body.into(),
+                    at: now - (6 - id as i64) * 55,
+                    link: None,
+                    face: None,
+                },
+            );
+        }
+    }
     let page = |s: &str| Page::ALL.into_iter().find(|p| format!("{p:?}").to_lowercase() == s);
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
@@ -267,14 +287,15 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 _ => What::Quick(Quick::Tray),
             }
         }
-        "compact-agents" => {
-            st.agents_compact = true;
-            st.t3_mini = true;
-            What::Widget(Island::Agents)
+        "widget-agents" | "compact-agents" | "ai-notes" => {
+            st.ai_tab = if name == "ai-notes" { AiTab::Notes } else { AiTab::Agents };
+            st.agents_compact = name == "compact-agents";
+            st.t3_mini = st.agents_compact;
+            What::Widget(Island::Ai)
         }
         "agents-bar" | "agents-dots" => {
-            st.cfg.bar.order = vec![Island::Status, Island::Pill, Island::Apps, Island::Agents];
-            st.cfg.bar.agents = if name == "agents-dots" { AgentsShows::Dots } else { AgentsShows::Names };
+            st.cfg.bar.order = vec![Island::Status, Island::Pill, Island::Apps, Island::Ai];
+            st.cfg.ai.detail = if name == "agents-dots" { smooth_core::config::Detail::Rings } else { smooth_core::config::Detail::Icons };
             st.code = None;
             return Some(vec![]);
         }
@@ -568,6 +589,7 @@ fn agent(title: &str, phase: Phase) -> Agent {
         phase,
         service: Service::Claude,
         provider: "Claude".into(),
+        unread: None,
         source: Source::T3Code,
         updated_at: 0,
     }
@@ -893,6 +915,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             phase: Phase::Approval,
             service: Service::Claude,
             provider: "Claude".into(),
+            unread: None,
             source: Source::T3Code,
             updated_at: utc - 12,
         },
@@ -905,11 +928,12 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             phase: Phase::Working,
             service: Service::Claude,
             provider: "Claude".into(),
+            unread: None,
             source: Source::T3Code,
             updated_at: utc - 4,
         },
         Agent {
-            id: "cli-codex-1".into(),
+            id: "12345678-1234-1234-1234-123456789abc".into(),
             title: "Fix SQLite WAL timestamp check".into(),
             project: "t3code".into(),
             detail: String::new(),
@@ -917,8 +941,22 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             phase: Phase::Working,
             service: Service::OpenAi,
             provider: "OpenAI".into(),
-            source: Source::Standalone { tool: "VS Code".into(), pid: 0 },
+            unread: None,
+            source: Source::Standalone { tool: "Codex".into(), pid: 0, codex: true },
             updated_at: utc - 8,
+        },
+        Agent {
+            id: "12345678-1234-1234-1234-123456789abd".into(),
+            title: "Add folder animations".into(),
+            project: "smooth".into(),
+            detail: String::new(),
+            run: String::new(),
+            phase: Phase::Done,
+            unread: Some(true),
+            service: Service::OpenAi,
+            provider: "OpenAI".into(),
+            source: Source::Standalone { tool: "Codex".into(), pid: 0, codex: true },
+            updated_at: utc - 1200,
         },
         Agent {
             id: "t3-copilot-1".into(),
@@ -929,6 +967,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             phase: Phase::Done,
             service: Service::Copilot,
             provider: "Copilot".into(),
+            unread: None,
             source: Source::T3Code,
             updated_at: utc - 240,
         },

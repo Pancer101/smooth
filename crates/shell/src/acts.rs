@@ -285,6 +285,14 @@ impl App {
                 self.st.tab = t;
                 self.dirty |= topic::VIEW;
             }
+            Act::AiTab(tab) => {
+                self.st.ai_tab = tab;
+                self.dirty |= topic::VIEW;
+                let panel = What::Widget(smooth_core::config::Island::Ai);
+                if !self.is_open(&panel, at.monitor) {
+                    self.act(Act::Toggle(panel), at);
+                }
+            }
             Act::Paste(id) => self.paste(id),
             Act::StashCopy(id) => self.copy_item(id),
             Act::Sort(s) => self.sort_clips(s),
@@ -336,6 +344,17 @@ impl App {
             Act::ToggleAgentsCompact => {
                 self.st.agents_compact ^= true;
                 self.dirty |= topic::AGENTS | topic::VIEW;
+            }
+            Act::CodexThread(url) => {
+                let window = self.st.codex_window();
+                let link = self.link.clone();
+                self.expect();
+                self.close(false);
+                util::thread("codex-thread", move || {
+                    if !jobs::open_codex_thread(&url, window) {
+                        link.send(jobs::Msg::NotStarted("Codex".into()));
+                    }
+                });
             }
             Act::FocusAgent { pid, tool } => {
                 let win = smooth_platform::agents::window_for_pid(pid, &self.st.wins).or_else(|| {
