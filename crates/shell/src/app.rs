@@ -39,6 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub enum Tick {
     Minute,
     Second,
+    MediaReturn,
     Stats,
     /// Something the pill shows has run out.
     Pill,
@@ -706,6 +707,15 @@ impl App {
                     self.close(false);
                 }
             }
+            Tick::MediaReturn => {
+                if !self.active && !self.soft && self.panel() == Some(&What::Home) {
+                    if self.screens.iter().any(|s| media::returning_to(s.input)) {
+                        self.after(Tick::MediaReturn, 100);
+                    } else {
+                        self.close(false);
+                    }
+                }
+            }
             Tick::Reveal => {
                 if let Some(s) = self.screens.iter().find(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && self.at_edge(s)) {
                     self.revealed = Some(s.m.id);
@@ -821,6 +831,10 @@ impl App {
                     return;
                 }
                 self.active = on;
+                if !on && self.panel() == Some(&What::Home) && media::returning_to(h) {
+                    self.after(Tick::MediaReturn, 100);
+                    return;
+                }
                 if self.tray_menu.is_some() {
                     self.tray_foreground(false);
                     return;

@@ -172,8 +172,17 @@ fn media(ui: &mut Ui, r: Rect) {
     }
     if t.can_like {
         let b = top.cut_right(30.0).center(28.0, 28.0);
-        let label = format!("{} · {} — {artist}", tr("Toggle like"), t.title);
-        ui.icon_button(b, g::HEART, &label, Act::Media(Cmd::Like(t.key))).tip = Some(tr("Toggle like").into());
+        let action = match t.liked {
+            Some(true) => tr("Remove from favourites"),
+            Some(false) => tr("Add to favourites"),
+            None => tr("Toggle like"),
+        };
+        let (icon, ink) = if t.liked == Some(true) { (g::HEART_FILLED, smooth_core::color::rgb(if c.dark { 0xff6381 } else { 0xc4224f })) } else { (g::HEART, c.dim) };
+        ui.p.icon(icon, b, 15.0, ink);
+        let label = format!("{action} · {} — {artist}", t.title);
+        let heart = ui.spot(b, &label, 14.0, Act::Media(Cmd::Like(t.key, t.liked)));
+        heart.tip = Some(action.into());
+        heart.role = t.liked.map_or(Role::Button, Role::Toggle);
     }
     ui.text(&t.title, rect(top.x, top.y, top.w, 21.0), 14.5, 600, c.text);
     ui.text(artist, rect(top.x, top.y + 20.0, top.w, 18.0), 12.5, 400, c.dim);

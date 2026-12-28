@@ -39,6 +39,18 @@ pub fn seconds(label: &str) -> Option<f64> {
     parts.next().is_none().then_some(secs as f64)
 }
 
+/// The Store player exposes a whole-second clock and no track ID. Two releases
+/// with the same metadata can be saved independently, so don't guess on a tie.
+pub fn saved<'a>(artist: &str, duration: f64, tracks: impl Iterator<Item = (&'a str, i64, bool)>) -> Option<bool> {
+    let artist = artist.trim().to_lowercase();
+    if artist.is_empty() || duration <= 0.0 {
+        return None;
+    }
+    let mut matches = tracks.filter(|(name, millis, _)| (*millis as f64 / 1000.0 - duration).abs() < 1.0 && name.trim().to_lowercase() == artist);
+    let (_, _, liked) = matches.next()?;
+    matches.all(|(_, _, other)| liked == other).then_some(liked)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -52,6 +64,20 @@ mod tests {
         for bad in ["", "1", "-1:12", "2:4", "1:60", "a:00", "1:01:00:00", "4294967295:00"] {
             assert_eq!(seconds(bad), None);
         }
+    }
+
+    #[test]
+    fn saved_state_matches_the_recording() {
+        let saved_track = ("Дуэт", 249_280, true);
+        let other = ("Дуэт", 203_024, false);
+        let cover = ("Cover", 249_280, false);
+        let tracks = [other, cover, saved_track];
+        assert_eq!(saved("ДУЭТ", 249.0, tracks.into_iter()), Some(true));
+        assert_eq!(saved("Дуэт", 203.0, tracks.into_iter()), Some(false));
+        assert_eq!(saved("Cover", 249.0, tracks.into_iter()), Some(false));
+        assert_eq!(saved("Дуэт", 245.0, tracks.into_iter()), None);
+        assert_eq!(saved("Дуэт", 249.0, [saved_track, ("Дуэт", 249_280, false)].into_iter()), None);
+        assert_eq!(saved("", 249.0, tracks.into_iter()), None);
     }
 
     #[test]

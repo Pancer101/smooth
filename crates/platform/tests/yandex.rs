@@ -1,4 +1,4 @@
-//! Read-only smoke test. Selection here is private to the test's media worker.
+//! Read-only by default. Selection here is private to the test's media worker.
 use smooth_platform::{audio, media, wins};
 use std::sync::{mpsc::channel, Arc};
 use std::time::{Duration, Instant};
@@ -19,7 +19,7 @@ fn store_player() {
     let mut switched = 0;
     let track = loop {
         let t = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("no media update").expect("no media session");
-        eprintln!("{}: {:.1}/{:.1}, seek={}, like={}", t.app, t.position, t.duration, t.can_seek, t.can_like);
+        eprintln!("{}: {:.1}/{:.1}, seek={}, like={}, saved={:?}", t.app, t.position, t.duration, t.can_seek, t.can_like, t.liked);
         if t.app.contains("Yandex.Music") {
             if t.can_like && t.can_seek && t.duration > 0.0 {
                 break t;
@@ -30,6 +30,15 @@ fn store_player() {
             player.send(media::Cmd::Other).unwrap();
         }
     };
+    if std::env::var("SMOOTH_TEST_YANDEX_SEEK").as_deref() == Ok("1") {
+        assert!(track.duration > 45.0);
+        let target = if track.position > 20.0 { track.position - 10.0 } else { track.position + 10.0 };
+        player.send(media::Cmd::Seek(track.key, target)).unwrap();
+        let after = rx.recv_timeout(timeout).unwrap().unwrap();
+        assert_eq!(after.key, track.key);
+        eprintln!("Seek to {target}, clock now {}", after.position);
+        assert!((after.position - target).abs() < 2.0 + track.duration * 0.01);
+    }
     player.send(media::Cmd::Panel(false)).unwrap();
     let closed = rx.recv_timeout(timeout).unwrap().unwrap();
     assert!(!closed.can_like, "the hidden card should stop reading the player's controls");

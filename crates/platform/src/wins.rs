@@ -96,7 +96,7 @@ fn on_taskbar(h: HWND) -> bool {
     }
 }
 
-fn window_aumid(h: HWND) -> Option<String> {
+pub(crate) fn window_aumid(h: HWND) -> Option<String> {
     unsafe {
         let s: IPropertyStore = SHGetPropertyStoreForWindow(h).ok()?;
         let v = s.GetValue(&PKEY_AppUserModel_ID).ok()?;

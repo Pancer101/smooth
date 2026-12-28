@@ -2,16 +2,53 @@
 //! Its playback strip is a direct child of the app's CoreWindow. Keep out of
 //! the page below it, where every row in a playlist may have its own heart.
 use super::{Cmd, Track};
-use crate::wins;
-use smooth_core::media::seconds;
-use std::time::Instant;
+use crate::{sqlite::Db, wins};
+use smooth_core::media::{saved, seconds};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 use windows::core::w;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::FindWindowExW;
 
+mod seek;
+pub use seek::returning_to;
+
 pub(super) const APP: &str = "A025C540.Yandex.Music_vfvw9svesycw6!App";
+
+// LikeButton only exposes Invoke. Read the player's local Favorites playlist
+// without opening the account settings, holding a connection or writing to it.
+fn library() -> Option<PathBuf> {
+    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    let dir = local.join("Packages").join(APP.strip_suffix("!App")?).join("LocalState");
+    let mut files = std::fs::read_dir(dir).ok()?.flatten().map(|f| f.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|s| s.starts_with("musicdb_") && s.ends_with(".sqlite")));
+    let first = files.next()?;
+    // Never mix up two accounts.
+    files.next().is_none().then_some(first)
+}
+
+fn liked(track: &Track) -> Option<bool> {
+    let db = Db::open(&library()?)?;
+    // The Store app displays "Title☺version" as "Title (version)".
+    // Preserve the artist credits in insertion order, not the ID index order.
+    let rows = db.rows_text(
+        c"SELECT (SELECT group_concat(Name, ', ') FROM
+                    (SELECT a.Name FROM T_TrackArtist ta JOIN T_Artist a ON a.Id = ta.ArtistId
+                     WHERE ta.TrackId = t.Id ORDER BY ta.AutoId)),
+                 t.DurationMillis,
+                 EXISTS (SELECT 1 FROM T_PlaylistTrack pt
+                         WHERE pt.Kind = p.Kind AND pt.TrackId = t.Id)
+          FROM T_Track t JOIN T_Playlist p ON p.Title = 'Favorites'
+          WHERE t.Title = ?1 OR (instr(t.Title, '☺') > 0 AND replace(t.Title, '☺', ' (') || ')' = ?1)",
+        &track.title,
+    )?;
+    let candidates = rows.iter().filter_map(|row| {
+        let [artist, millis, member] = row.as_slice() else { return None };
+        Some((artist.as_str(), millis.parse().ok()?, member == "1"))
+    });
+    saved(&track.artist, track.duration, candidates)
+}
 
 fn window() -> Option<HWND> {
     // Depending on the Windows version, a Store window may live inside a frame.
@@ -39,8 +76,7 @@ pub(super) struct Reader(IUIAutomation2);
 #[derive(Default)]
 struct Controls {
     time: Option<(f64, f64)>,
-    slider: Option<IUIAutomationRangeValuePattern>,
-    // The Store app exposes Invoke, not Toggle. It doesn't report the saved state.
+    slider: Option<IUIAutomationElement>,
     like: Option<IUIAutomationInvokePattern>,
 }
 
@@ -55,34 +91,39 @@ impl Reader {
     }
 
     pub fn update(&self, track: &mut Track, cmd: Cmd) {
-        let Some(controls) = self.read(&track.title, &track.artist) else { return };
-        track.can_like = controls.like.is_some();
-        if matches!(cmd, Cmd::Like(k) if k == track.key) {
-            if let Some(like) = controls.like {
-                let _ = unsafe { like.Invoke() };
+        let Some(core) = window() else { return };
+        let Some(controls) = self.read(core, &track.title, &track.artist) else { return };
+        if !track.can_seek {
+            if let Some((pos, total)) = controls.time {
+                (track.position, track.duration, track.at) = (pos, total, Instant::now());
+                track.can_seek = controls.slider.is_some();
+                if let Cmd::Seek(key, position) = cmd {
+                    if key == track.key && track.can_seek && position.is_finite() {
+                        self.seek(core, track, position);
+                    }
+                }
             }
         }
-        // Prefer Windows whenever the player supports native seeking.
-        if track.can_seek {
-            return;
-        }
-        let Some((pos, total)) = controls.time else { return };
-        (track.position, track.duration, track.at) = (pos, total, Instant::now());
-        track.can_seek = controls.slider.is_some();
-        if let (Cmd::Seek(key, position), Some(slider)) = (cmd, controls.slider) {
-            if key == track.key && unsafe { slider.SetValue((position / total).clamp(0.0, 1.0) * 100.0) }.is_ok() {
-                track.position = position;
+        track.can_like = controls.like.is_some();
+        if let Some(like) = controls.like {
+            track.liked = liked(track);
+            if let Cmd::Like(key, expected) = cmd {
+                if key == track.key && expected == track.liked && unsafe { like.Invoke() }.is_ok() {
+                    // The button returns before the local playlist has changed.
+                    std::thread::sleep(Duration::from_millis(120));
+                    track.liked = liked(track);
+                }
             }
         }
     }
 
-    fn read(&self, title: &str, artist: &str) -> Option<Controls> {
+    fn read(&self, core: HWND, title: &str, artist: &str) -> Option<Controls> {
         let ui = &self.0;
         let mut out = Controls::default();
         let (mut elapsed, mut duration) = (None, None);
         let (mut track, mut performer) = (String::new(), String::new());
         unsafe {
-            let root = ui.ElementFromHandle(window()?).ok()?;
+            let root = ui.ElementFromHandle(core).ok()?;
             let cache = ui.CreateCacheRequest().ok()?;
             for property in [UIA_AutomationIdPropertyId, UIA_NamePropertyId, UIA_ControlTypePropertyId, UIA_IsEnabledPropertyId] {
                 cache.AddProperty(property).ok()?;
@@ -104,7 +145,7 @@ impl Reader {
                     "Slider" if item.CachedIsEnabled().ok()?.as_bool() => {
                         if let Ok(range) = item.GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId) {
                             if range.CurrentMinimum().ok() == Some(0.0) && range.CurrentMaximum().ok() == Some(100.0) && range.CurrentIsReadOnly().is_ok_and(|r| !r.as_bool()) {
-                                out.slider = Some(range);
+                                out.slider = Some(item);
                             }
                         }
                     }

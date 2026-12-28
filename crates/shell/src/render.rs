@@ -128,13 +128,14 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.look.independent_windows = true;
             What::Settings(Page::Look)
         }
-        "home" | "home-music" => {
+        "home" | "home-music" | "home-music-unsaved" => {
             let t = st.track.as_mut()?;
-            let exe = if name == "home-music" {
+            let exe = if name != "home" {
                 let h = &mut st.cfg.home;
                 (h.stash, h.todo, h.notifications, h.timer, h.calendar) = (false, false, false, false, false);
                 t.app = "Y.Music.exe".into();
                 t.can_like = true;
+                t.liked = Some(name == "home-music");
                 t.can_prev = false;
                 r"C:\Store\Y.Music.exe"
             } else {
@@ -835,6 +836,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         can_prev: true,
         can_seek: true,
         can_like: false,
+        liked: None,
         sources: 2,
     });
     let dev = |id: &str, name: &str, h| os::audio::Device { id: id.into(), name: name.into(), headphones: h };

@@ -10,6 +10,7 @@ use windows::Media::Control::*;
 use windows::Storage::Streams::*;
 
 mod yandex;
+pub use yandex::returning_to;
 
 type Session = GlobalSystemMediaTransportControlsSession;
 type Manager = GlobalSystemMediaTransportControlsSessionManager;
@@ -31,6 +32,8 @@ pub struct Track {
     pub can_prev: bool,
     pub can_seek: bool,
     pub can_like: bool,
+    /// Unknown if the player exposes a button but no matching library entry.
+    pub liked: Option<bool>,
     /// How many apps offer something to play.
     pub sources: usize,
 }
@@ -53,6 +56,7 @@ impl PartialEq for Track {
         same_cover
             && self.key == o.key
             && self.can_like == o.can_like
+            && self.liked == o.liked
             && (&self.app, &self.title, &self.artist, self.playing, self.duration, self.can_next, self.can_prev, self.can_seek, self.sources)
                 == (&o.app, &o.title, &o.artist, o.playing, o.duration, o.can_next, o.can_prev, o.can_seek, o.sources)
             && (self.now() - o.now()).abs() < 1.5
@@ -71,7 +75,7 @@ pub enum Cmd {
     Next,
     Prev,
     Seek(u64, f64),
-    Like(u64),
+    Like(u64, Option<bool>),
     /// The full player is visible. Only then consult app-specific controls.
     Panel(bool),
     /// Follow the next app that has something to play.
@@ -234,6 +238,7 @@ fn read(s: &Session, song: &(String, String, Option<Arc<Pixels>>), sources: usiz
         can_prev: c.IsPreviousEnabled()?,
         can_seek: c.IsPlaybackPositionEnabled()? && duration > 0.0,
         can_like: false,
+        liked: None,
         sources,
     };
     if let Cmd::Seek(k, pos) = cmd {
@@ -348,7 +353,7 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
             let mut now = watch.as_ref().and_then(|w| read(&w.session, &song, all.len(), key, cmd).ok()).filter(|t| !t.title.is_empty());
             let mut poll = false;
             if let Some(track) = now.as_mut().filter(|t| panel && t.app.eq_ignore_ascii_case(yandex::APP)) {
-                poll = track.playing;
+                poll = track.playing || matches!(cmd, Cmd::Like(..) | Cmd::Seek(..));
                 if reader.is_none() {
                     reader = yandex::Reader::new();
                 }

@@ -159,16 +159,24 @@ Players that publish a duration without allowing seeks get a read-only progress 
 
 The Store edition of Yandex Music 4.54 reports zero for every timestamp. While its card is visible,
 `platform/media/yandex.rs` reads the playback strip through UI Automation and checks the title and artist
-against the selected session. The slider uses percentages. The heart invokes the player's own Like button,
-which can also remove a like. The button exposes no saved state, so the heart stays neutral.
-Other players need their own integration for likes.
+against the selected session. Setting the slider value moves its thumb without seeking. On release,
+Smooth briefly brings the player forward, checks the song, duration and slider under the target point,
+then clicks the percentage on the rail. It restores the pointer and window state and reads the player's
+clock to confirm the new time. The rail rounds to whole percentages.
+
+The heart invokes the player's own Like button. That button exposes no saved state, so Smooth reads
+the Store app's local Favorites playlist through a read-only SQLite connection. It matches title,
+artist and duration. If the account or recording is ambiguous, the heart stays neutral. Other players
+need their own integration for likes.
 
 Volume and mute use the Windows mixer for the matching executable on the default output. A browser can share
 this volume across tabs. Ambiguous or missing matches leave the controls hidden.
 
-Use `smooth --render home-music music.png ru` for the compact example. With the Store player running,
+Use `smooth --render home-music music.png ru` for a saved track or `home-music-unsaved` for the outline.
+With the Store player running,
 `cargo test -p smooth-platform --test yandex -- --ignored` checks the timeline, available controls and mixer
-without changing playback, volume or favourites.
+without changing playback, volume or favourites. Setting `SMOOTH_TEST_YANDEX_SEEK=1` for this test
+also seeks by ten seconds and checks the player's clock.
 
 ## Keys
 
