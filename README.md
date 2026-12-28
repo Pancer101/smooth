@@ -61,7 +61,10 @@ Check the shortcut and folder counts before applying. Choose *Add* to keep your 
 apps, or *Replace* to match Windows folder names and shortcut order. Smooth reads the pinned grid
 through Windows accessibility without opening Start. If the grid is unavailable or does not match
 the export, the preview shows zero folders and the shortcuts are listed individually.
-You can undo the import on the same page until you edit your pins or exit Smooth. Smooth never writes to Windows Start or keeps the menus in sync.
+Choose *Undo import* on the same page to restore your previous layout, even after restarting Smooth.
+Smooth keeps one copy of the previous and imported layouts in `config.toml`, including app IDs and folder names.
+Editing your Start pins clears that copy. Another import that changes your pins replaces it.
+Smooth never writes to Windows Start or keeps the menus in sync.
 
 **Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete to close.
 

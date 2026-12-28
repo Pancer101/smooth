@@ -10,19 +10,30 @@ fn import_start_from_settings() -> Result<()> {
 
     let home = PathBuf::from(std::env::var_os("SMOOTH_HOME").expect("set a new SMOOTH_HOME"));
     assert!(home.is_absolute());
-    std::fs::create_dir(&home).unwrap();
+    // Let the importing process exit before starting a fresh shell with the same profile.
+    let restart = std::env::var_os("SMOOTH_TEST_IMPORT_CHILD").is_none();
+    if restart {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "app::start_import_tests::import_start_from_settings", "--nocapture"])
+            .env("SMOOTH_TEST_IMPORT_CHILD", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(Config::load(&file("config.toml")).bar.can_undo_start_import());
+    } else {
+        std::fs::create_dir(&home).unwrap();
+        let mut cfg = Config::default();
+        cfg.general.welcomed = true;
+        cfg.general.updates = false;
+        cfg.bar.pins = Some(vec!["existing-pin".into()]);
+        cfg.save(&file("config.toml")).unwrap();
+    }
     unsafe {
         RoInitialize(RO_INIT_SINGLETHREADED)?;
         OleInitialize(None)?;
     }
     let _queue =
         unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
-    let mut cfg = Config::default();
-    cfg.general.welcomed = true;
-    cfg.general.updates = false;
-    cfg.bar.pins = Some(vec!["existing-pin".into()]);
-    cfg.bar.start_pins = None;
-    cfg.save(&file("config.toml")).unwrap();
     let mut app = App::new(Run { trial: true, hands_off: true, screens: 1 })?;
     let monitor = app.screens[0].m.id;
     app.open(What::Settings(Page::Search), Some(monitor), None);
@@ -40,6 +51,17 @@ fn import_start_from_settings() -> Result<()> {
         app.act(action, At { monitor, slot, from, x: from.cx(), y: from.cy() });
         app.settle();
     };
+    if restart {
+        assert!(!app.st.start_pins().contains("existing-pin"));
+        click(&mut app, |a| matches!(a, Act::UndoStartImport));
+        assert!(app.st.cfg.bar.start_pins.is_none());
+        assert!(app.st.start_pins().contains("existing-pin"));
+        app.leave();
+        let saved = Config::load(&file("config.toml"));
+        assert!(saved.bar.start_pins.is_none() && !saved.bar.can_undo_start_import());
+        assert_eq!(saved.bar.pins.unwrap(), ["existing-pin"]);
+        return Ok(());
+    }
     for mode in [None, Some(Mode::Add), Some(Mode::Replace)] {
         assert!(matches!(app.st.start_import, StartImport::Idle));
         click(&mut app, |a| matches!(a, Act::ImportStart));
@@ -67,10 +89,14 @@ fn import_start_from_settings() -> Result<()> {
             assert_eq!(count(&after), n + usize::from(add));
             assert_eq!(after.contains("existing-pin"), add);
             assert_eq!(app.st.pins(), ["existing-pin"]);
+            assert!(app.st.cfg.bar.can_undo_start_import());
+            if !add {
+                break;
+            }
             click(&mut app, |a| matches!(a, Act::UndoStartImport));
         }
         assert!(app.st.cfg.bar.start_pins.is_none());
-        assert!(app.st.start_undo.is_none());
+        assert!(!app.st.cfg.bar.can_undo_start_import());
         assert_eq!(app.st.pins(), ["existing-pin"]);
     }
     app.leave();

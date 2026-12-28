@@ -444,8 +444,6 @@ pub struct State {
     pub results: Vec<Hit>,
     pub start_folder: Option<u32>,
     pub start_import: StartImport,
-    /// One undo until the next edit. The inner None means Start followed the bar.
-    pub start_undo: Option<Option<StartPins>>,
     pub pin_drag: Option<smooth_core::start::Drag>,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
@@ -532,7 +530,6 @@ impl State {
             results: vec![],
             start_folder: None,
             start_import: StartImport::Idle,
-            start_undo: None,
             pin_drag: None,
             clips: vec![],
             sort: Sort::All,

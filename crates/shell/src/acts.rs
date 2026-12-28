@@ -93,9 +93,7 @@ impl App {
                 let current = self.st.start_pins();
                 let pins = smooth_core::start_import::apply(current.clone(), incoming, mode);
                 if pins != current {
-                    let previous = self.st.cfg.bar.start_pins.clone();
-                    self.set(|c| c.bar.start_pins = Some(pins));
-                    self.st.start_undo = Some(previous);
+                    self.set(|c| c.bar.import_start(pins));
                 } else {
                     self.say(tr("Pins from Windows Start"), tr("Pins are already up to date"));
                 }
@@ -105,11 +103,7 @@ impl App {
                 self.st.start_import = StartImport::Idle;
                 self.dirty |= topic::VIEW;
             }
-            Act::UndoStartImport => {
-                if let Some(previous) = self.st.start_undo.take() {
-                    self.set(|c| c.bar.start_pins = previous);
-                }
-            }
+            Act::UndoStartImport => self.set(|c| c.bar.undo_start_import()),
             Act::StartPin(id, on) => {
                 let mut v = self.st.start_pins();
                 v.set_pin(&id, on);

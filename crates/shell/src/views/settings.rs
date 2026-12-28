@@ -345,7 +345,7 @@ fn rows(l: &mut List, p: Page) {
                 StartImport::Idle | StartImport::Failed => {
                     let sub = if matches!(st.start_import, StartImport::Failed) { tr("No pins could be imported. Your layout is unchanged.") } else { tr("Keeps folder names and shortcut order.") };
                     let mut buttons = vec![];
-                    if st.start_undo.is_some() {
+                    if cfg.bar.can_undo_start_import() {
                         buttons.push((tr("Undo import"), Act::UndoStartImport));
                     }
                     buttons.push((tr("Import"), Act::ImportStart));

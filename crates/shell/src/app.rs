@@ -2215,7 +2215,6 @@ impl App {
             self.windows();
         }
         if was.bar.start_pins != now.bar.start_pins {
-            self.st.start_undo = None;
             self.st.start_import = StartImport::Idle;
         }
         if was.bar.pins != now.bar.pins || was.bar.start_pins != now.bar.start_pins {

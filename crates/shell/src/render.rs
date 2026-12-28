@@ -247,7 +247,9 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 What::Settings(Page::Search)
             }
             Some(("settings", "imported")) => {
-                st.start_undo = Some(None);
+                let mut pins = st.start_pins();
+                pins.0.reverse();
+                st.cfg.bar.import_start(pins);
                 What::Settings(Page::Search)
             }
             Some(("settings", p)) => What::Settings(page(p)?),
