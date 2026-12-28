@@ -81,6 +81,7 @@ Open settings = Mở cài đặt
 No notifications = Không có thông báo
 Enjoy the quiet = Tận hưởng sự yên tĩnh
 Another player = Trình phát khác
+Toggle like = Thích hoặc bỏ thích
 Unknown artist = Chưa rõ nghệ sĩ
 Position = Vị trí
 Previous = Trước

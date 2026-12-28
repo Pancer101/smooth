@@ -78,6 +78,7 @@ Open settings = Ouvrir les paramètres
 No notifications = Aucune notification
 Enjoy the quiet = Profitez du calme
 Another player = Autre lecteur
+Toggle like = Ajouter ou retirer la mention « J’aime »
 Unknown artist = Artiste inconnu
 Position = Position
 Previous = Précédent

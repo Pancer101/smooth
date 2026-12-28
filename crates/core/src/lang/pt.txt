@@ -81,6 +81,7 @@ Open settings = Abrir configurações
 No notifications = Nenhuma notificação
 Enjoy the quiet = Aproveite o sossego
 Another player = Outro player
+Toggle like = Curtir ou descurtir
 Unknown artist = Artista desconhecido
 Position = Posição
 Previous = Anterior

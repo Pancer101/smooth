@@ -78,6 +78,7 @@ Open settings = Otevřít nastavení
 No notifications = Žádná oznámení
 Enjoy the quiet = Užijte si klid
 Another player = Jiný přehrávač
+Toggle like = Označit nebo zrušit To se mi líbí
 Unknown artist = Neznámý interpret
 Position = Pozice
 Previous = Předchozí

@@ -233,6 +233,8 @@ pub struct App {
     pub visible: bool,
     /// The player whose sound moves the bars.
     listening: Option<String>,
+    media_panel: bool,
+    watching_audio: bool,
     used: (String, i64),
     /// The last notification shown, and when.
     said: (String, Instant),
@@ -352,6 +354,8 @@ impl App {
             game: false,
             visible: true,
             listening: None,
+            media_panel: false,
+            watching_audio: false,
             used: (String::new(), util::now()),
             said: (String::new(), Instant::now()),
             failed: 0,
@@ -553,7 +557,16 @@ impl App {
             self.cancel(Tick::Stats);
         }
         // The second hand: a running timer, or a song that is being looked at.
-        let home = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home);
+        let home = self.panel() == Some(&What::Home) && self.st.cfg.home.media && self.st.track.is_some();
+        if self.media_panel != home {
+            self.media_panel = home;
+            let _ = self.to.media.send(media::Cmd::Panel(home));
+        }
+        let mixer = home || self.panel() == Some(&What::Quick(Quick::Sound)) || self.panel() == Some(&What::Quick(Quick::Main)) && self.st.mixer;
+        if self.watching_audio != mixer {
+            self.watching_audio = mixer;
+            let _ = self.to.audio.send(audio::Cmd::Watch(mixer));
+        }
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
         if let Some(left) = running {
@@ -1974,8 +1987,6 @@ impl App {
     /// Have ready what a panel is going to show.
     fn prepare(&mut self, w: &What) {
         self.st.mixer = false;
-        let watch = matches!(w, What::Quick(Quick::Sound));
-        let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
             What::Start => {
                 self.st.start_folder = None;
@@ -2073,7 +2084,6 @@ impl App {
         if matches!(p.what, What::Welcome(_)) && !self.st.cfg.general.welcomed {
             self.set(|c| c.general.welcomed = true);
         }
-        let _ = self.to.audio.send(audio::Cmd::Watch(false));
         self.focus = None;
         self.soft = false;
         self.switch_cursor = None;

@@ -149,6 +149,27 @@ Four things learned the hard way:
 
 Slow work (files, network, icons, sound, media) lives on other threads and answers with messages.
 
+## Music on Home
+
+[Dark preview](images/media-controls-dark.png) · [Light preview](images/media-controls-light.png)
+
+The selected Windows media session supplies the track and timeline. The clock advances locally while playing.
+Dragging previews the time until release. A session or song change invalidates the drag.
+Players that publish a duration without allowing seeks get a read-only progress bar.
+
+The Store edition of Yandex Music 4.54 reports zero for every timestamp. While its card is visible,
+`platform/media/yandex.rs` reads the playback strip through UI Automation and checks the title and artist
+against the selected session. The slider uses percentages. The heart invokes the player's own Like button,
+which can also remove a like. The button exposes no saved state, so the heart stays neutral.
+Other players need their own integration for likes.
+
+Volume and mute use the Windows mixer for the matching executable on the default output. A browser can share
+this volume across tabs. Ambiguous or missing matches leave the controls hidden.
+
+Use `smooth --render home-music music.png ru` for the compact example. With the Store player running,
+`cargo test -p smooth-platform --test yandex -- --ignored` checks the timeline, available controls and mixer
+without changing playback, volume or favourites.
+
 ## Keys
 
 The low-level keyboard hook has a thread to itself and only runs a small state machine (`platform/keys.rs`, tested key by key). If the hook did

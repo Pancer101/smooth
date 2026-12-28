@@ -78,6 +78,7 @@ Open settings = Otwórz ustawienia
 No notifications = Brak powiadomień
 Enjoy the quiet = Ciesz się ciszą
 Another player = Inny odtwarzacz
+Toggle like = Polub lub cofnij polubienie
 Unknown artist = Nieznany wykonawca
 Position = Położenie
 Previous = Poprzedni

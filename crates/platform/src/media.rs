@@ -1,19 +1,23 @@
 //! What is playing, from whichever app plays it.
 use crate::image::{self, Pixels};
 use crate::Post;
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::*;
 use windows::Storage::Streams::*;
+
+mod yandex;
 
 type Session = GlobalSystemMediaTransportControlsSession;
 type Manager = GlobalSystemMediaTransportControlsSessionManager;
 
 #[derive(Clone, Debug)]
 pub struct Track {
+    /// Changes with the session or song. A drag belongs to just one track.
+    pub key: u64,
     pub app: String,
     pub title: String,
     pub artist: String,
@@ -26,6 +30,7 @@ pub struct Track {
     pub can_next: bool,
     pub can_prev: bool,
     pub can_seek: bool,
+    pub can_like: bool,
     /// How many apps offer something to play.
     pub sources: usize,
 }
@@ -46,6 +51,8 @@ impl PartialEq for Track {
             (a, b) => a.is_none() && b.is_none(),
         };
         same_cover
+            && self.key == o.key
+            && self.can_like == o.can_like
             && (&self.app, &self.title, &self.artist, self.playing, self.duration, self.can_next, self.can_prev, self.can_seek, self.sources)
                 == (&o.app, &o.title, &o.artist, o.playing, o.duration, o.can_next, o.can_prev, o.can_seek, o.sources)
             && (self.now() - o.now()).abs() < 1.5
@@ -63,7 +70,10 @@ pub enum Cmd {
     Toggle,
     Next,
     Prev,
-    Seek(f64),
+    Seek(u64, f64),
+    Like(u64),
+    /// The full player is visible. Only then consult app-specific controls.
+    Panel(bool),
     /// Follow the next app that has something to play.
     Other,
     Players,
@@ -197,30 +207,44 @@ impl Drop for Watch {
     }
 }
 
-fn read(s: &Session, song: &(String, String, Option<Arc<Pixels>>), sources: usize) -> Result<Track> {
+fn read(s: &Session, song: &(String, String, Option<Arc<Pixels>>), sources: usize, key: u64, cmd: Cmd) -> Result<Track> {
     let i = s.GetPlaybackInfo()?;
     let c = i.Controls()?;
     let t = s.GetTimelineProperties()?;
     let playing = i.PlaybackStatus()? == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
-    let end = t.EndTime()?.Duration as f64 / TICKS - t.StartTime()?.Duration as f64 / TICKS;
+    let start = t.StartTime()?.Duration;
+    let end = t.EndTime()?.Duration;
+    let end = if end > start { end } else { t.MaxSeekTime()?.Duration };
+    let duration = end.saturating_sub(start).max(0) as f64 / TICKS;
     // The position is as old as its timestamp says.
     let stamp = t.LastUpdatedTime()?.UniversalTime as f64 / TICKS - 11_644_473_600.0;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
     let age = if playing && stamp > 1e9 { (now - stamp).clamp(0.0, 6.0 * 3600.0) } else { 0.0 };
-    Ok(Track {
+    let mut track = Track {
+        key,
         app: s.SourceAppUserModelId()?.to_string(),
         title: song.0.clone(),
         artist: song.1.clone(),
         cover: song.2.clone(),
         playing,
-        position: (t.Position()?.Duration as f64 / TICKS + age).max(0.0),
-        duration: end.max(0.0),
+        position: (t.Position()?.Duration.saturating_sub(start) as f64 / TICKS + age).max(0.0),
+        duration,
         at: Instant::now(),
         can_next: c.IsNextEnabled()?,
         can_prev: c.IsPreviousEnabled()?,
-        can_seek: c.IsPlaybackPositionEnabled()? && end > 0.0,
+        can_seek: c.IsPlaybackPositionEnabled()? && duration > 0.0,
+        can_like: false,
         sources,
-    })
+    };
+    if let Cmd::Seek(k, pos) = cmd {
+        if k == key && track.can_seek {
+            let ticks = (pos.clamp(0.0, duration) * TICKS) as i64;
+            if s.TryChangePlaybackPositionAsync(start.saturating_add(ticks)).and_then(|op| op.join()).unwrap_or(false) {
+                (track.position, track.at) = (pos, Instant::now());
+            }
+        }
+    }
+    Ok(track)
 }
 
 pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Sender<Cmd> {
@@ -246,8 +270,17 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
         let mut transports = Vec::new();
         let mut players = Vec::new();
         let mut sequence = 0;
+        let mut key = 0;
+        let mut panel = false;
+        let mut reader = None;
         let mut all: Vec<Session> = vec![];
         loop {
+            if let Cmd::Panel(open) = cmd {
+                panel = open;
+                if !panel {
+                    reader = None;
+                }
+            }
             if cmd == Cmd::Sessions {
                 all = m.GetSessions().map(|v| v.into_iter().collect()).unwrap_or_default();
                 // A stale preview click must never control a replacement session.
@@ -281,6 +314,8 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                 let same = matches!((&watch, &chosen), (Some(w), Some(c)) if w.session == *c);
                 if !same {
                     watch = chosen.and_then(|c| Watch::new(c, &own).ok());
+                    song = Default::default();
+                    key += 1;
                     cmd = Cmd::Song;
                 }
             }
@@ -290,7 +325,6 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                     Cmd::Toggle => s.TryTogglePlayPauseAsync().map(|_| ()),
                     Cmd::Next => s.TrySkipNextAsync().map(|_| ()),
                     Cmd::Prev => s.TrySkipPreviousAsync().map(|_| ()),
-                    Cmd::Seek(t) => s.TryChangePlaybackPositionAsync((t * TICKS) as i64).map(|_| ()),
                     _ => Ok(()),
                 };
                 if cmd == Cmd::Song {
@@ -301,6 +335,9 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                         // Keep the same picture object when nothing changed, so nothing is redrawn.
                         let keep = song.0 == title && song.1 == artist && song.2.as_deref() == new.as_ref();
                         if !keep {
+                            if song.0 != title || song.1 != artist {
+                                key += 1;
+                            }
                             song = (title, artist, new.map(Arc::new));
                         }
                     }
@@ -308,13 +345,25 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
             } else {
                 song = Default::default();
             }
-            let now = watch.as_ref().and_then(|w| read(&w.session, &song, all.len()).ok()).filter(|t| !t.title.is_empty());
-            if now != last {
+            let mut now = watch.as_ref().and_then(|w| read(&w.session, &song, all.len(), key, cmd).ok()).filter(|t| !t.title.is_empty());
+            let mut poll = false;
+            if let Some(track) = now.as_mut().filter(|t| panel && t.app.eq_ignore_ascii_case(yandex::APP)) {
+                poll = track.playing;
+                if reader.is_none() {
+                    reader = yandex::Reader::new();
+                }
+                if let Some(reader) = &reader {
+                    reader.update(track, cmd);
+                }
+            }
+            // On a refused seek the old position must replace the preview, even if it hasn't moved.
+            if now != last || matches!(cmd, Cmd::Seek(..)) {
                 last = now.clone();
                 post(now);
             }
-            cmd = match rx.recv() {
+            cmd = match if poll { rx.recv_timeout(Duration::from_secs(2)) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) } {
                 Ok(c) => c,
+                Err(RecvTimeoutError::Timeout) => Cmd::Changed,
                 Err(_) => break,
             };
             // Players announce every change several times over.

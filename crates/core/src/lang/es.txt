@@ -80,6 +80,7 @@ Open settings = Abrir Configuración
 No notifications = Sin notificaciones
 Enjoy the quiet = Disfruta del silencio
 Another player = Otro reproductor
+Toggle like = Dar o quitar «Me gusta»
 Unknown artist = Artista desconocido
 Position = Posición
 Previous = Anterior

@@ -666,6 +666,7 @@ impl App {
             Slide::App(exe) => {
                 for x in self.st.sound.sessions.iter_mut().filter(|x| x.exe == *exe) {
                     x.volume = v;
+                    x.muted = false;
                 }
                 let _ = self.to.audio.send(audio::Cmd::Session(exe.clone(), v));
                 self.dirty |= topic::SOUND;
@@ -677,9 +678,9 @@ impl App {
                 let _ = self.to.light.send(smooth_platform::power::Cmd::Set(*m, v));
                 self.dirty |= topic::SOUND;
             }
-            Slide::Seek => {
-                if let Some(t) = &mut self.st.track {
-                    (t.position, t.at) = (t.duration * v as f64, Instant::now());
+            Slide::Seek(key) => {
+                if let Some(t) = self.st.track.as_ref().filter(|t| t.key == *key && t.can_seek) {
+                    self.st.seeking = Some((*key, t.duration * v as f64));
                     self.dirty |= topic::MEDIA;
                 }
             }
@@ -690,8 +691,14 @@ impl App {
     }
     fn slide_end(&mut self, s: &Slide) {
         // A song is moved once, when the finger lifts.
-        if let (Slide::Seek, Some(t)) = (s, &self.st.track) {
-            let _ = self.to.media.send(smooth_platform::media::Cmd::Seek(t.position));
+        if let Slide::Seek(key) = s {
+            if let Some((_, pos)) = self.st.seeking.take().filter(|(k, _)| k == key) {
+                if let Some(t) = self.st.track.as_mut().filter(|t| t.key == *key && t.can_seek) {
+                    (t.position, t.at) = (pos, Instant::now());
+                    let _ = self.to.media.send(smooth_platform::media::Cmd::Seek(*key, pos));
+                }
+                self.dirty |= topic::MEDIA;
+            }
         }
     }
 

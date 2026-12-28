@@ -78,6 +78,7 @@ Open settings = Beállítások megnyitása
 No notifications = Nincsenek értesítések
 Enjoy the quiet = Élvezd a csendet
 Another player = Másik lejátszó
+Toggle like = Kedvelés vagy kedvelés visszavonása
 Unknown artist = Ismeretlen előadó
 Position = Pozíció
 Previous = Előző

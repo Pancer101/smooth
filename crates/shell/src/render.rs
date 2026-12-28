@@ -128,7 +128,21 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.look.independent_windows = true;
             What::Settings(Page::Look)
         }
-        "home" => What::Home,
+        "home" | "home-music" => {
+            let t = st.track.as_mut()?;
+            let exe = if name == "home-music" {
+                let h = &mut st.cfg.home;
+                (h.stash, h.todo, h.notifications, h.timer, h.calendar) = (false, false, false, false, false);
+                t.app = "Y.Music.exe".into();
+                t.can_like = true;
+                t.can_prev = false;
+                r"C:\Store\Y.Music.exe"
+            } else {
+                r"C:\Browser\msedge.exe"
+            };
+            st.sound.sessions.push(os::audio::Session { app: t.app.clone(), exe: exe.into(), volume: 0.62, muted: false, playing: true });
+            What::Home
+        }
         "month" => {
             st.month = true;
             st.tab = Tab::Todo;
@@ -808,6 +822,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let tint = smooth_core::color::accent(&cover.rgba());
     st.cover = Some((cover.clone(), Bitmap::new(96, 96, cover.bgra.clone()), tint));
     st.track = Some(os::media::Track {
+        key: 1,
         app: "MSEdge".into(),
         title: "Northern Lights".into(),
         artist: "The Quiet Hours".into(),
@@ -819,10 +834,11 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         can_next: true,
         can_prev: true,
         can_seek: true,
+        can_like: false,
         sources: 2,
     });
     let dev = |id: &str, name: &str, h| os::audio::Device { id: id.into(), name: name.into(), headphones: h };
-    let ses = |exe: &str, volume, muted| os::audio::Session { exe: exe.into(), volume, muted, playing: true };
+    let ses = |exe: &str, volume, muted| os::audio::Session { app: String::new(), exe: exe.into(), volume, muted, playing: true };
     st.sound = os::audio::Sound {
         volume: 0.62,
         muted: false,

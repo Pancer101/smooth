@@ -1,12 +1,13 @@
 //! The pill's main panel: music, timer, things kept, the day.
-use super::bar::{greeting, music_color};
+use super::bar::{greeting, music_color, percent, speaker};
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::Align;
 use smooth_core::date::{clock, countdown, minutes};
 use smooth_core::i18n::{capital, long_date, tr, weekday_short};
 use smooth_core::stash::StashKind;
-use smooth_core::{rect, Rect};
+use smooth_core::{color::Color, rect, Rect};
+use smooth_platform::media::Cmd;
 
 const W: f32 = 456.0;
 const PAD: f32 = 18.0;
@@ -42,7 +43,9 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let h = &st.cfg.home;
     let mut y = PAD + 50.0 + 12.0;
     if h.media && st.track.is_some() {
-        y += 116.0 + 10.0;
+        // A card on its own still needs room for a square cover and both sliders.
+        let last = !h.timer && tab(st).is_none() && !h.calendar;
+        y += 116.0 + if last { PAD } else { 10.0 };
     }
     if h.timer {
         y += 52.0 + 10.0;
@@ -161,12 +164,17 @@ fn media(ui: &mut Ui, r: Rect) {
         s.detail = t.title.clone();
     }
     a.cut_left(14.0);
-    let mut top = a.cut_top(40.0);
-    if t.sources > 1 {
-        let b = top.cut_right(30.0);
-        ui.icon_button(rect(b.x, b.y, 28.0, 28.0), g::CAST, tr("Another player"), Act::Media(smooth_platform::media::Cmd::Other));
-    }
+    let mut top = a.cut_top(38.0);
     let artist = if t.artist.is_empty() { tr("Unknown artist") } else { &t.artist };
+    if t.sources > 1 {
+        let b = top.cut_right(30.0).center(28.0, 28.0);
+        ui.icon_button(b, g::CAST, tr("Another player"), Act::Media(Cmd::Other)).tip = Some(tr("Another player").into());
+    }
+    if t.can_like {
+        let b = top.cut_right(30.0).center(28.0, 28.0);
+        let label = format!("{} · {} — {artist}", tr("Toggle like"), t.title);
+        ui.icon_button(b, g::HEART, &label, Act::Media(Cmd::Like(t.key))).tip = Some(tr("Toggle like").into());
+    }
     ui.text(&t.title, rect(top.x, top.y, top.w, 21.0), 14.5, 600, c.text);
     ui.text(artist, rect(top.x, top.y + 20.0, top.w, 18.0), 12.5, 400, c.dim);
     if let Some(act) = open {
@@ -176,26 +184,44 @@ fn media(ui: &mut Ui, r: Rect) {
         s.detail = t.title.clone();
     }
     let mut keys = a.cut_bottom(32.0);
-    let now = t.now();
     if t.duration > 0.0 {
-        let line = rect(a.x, a.y + 3.0, a.w, 14.0);
-        let bar = rect(line.x, line.cy() - 2.0, line.w, 4.0);
-        let v = (now / t.duration) as f32;
-        ui.p.fill(bar, 2.0, c.track);
-        ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(4.0), 4.0), 2.0, tint);
-        if t.can_seek {
-            ui.p.circle(bar.x + bar.w * v, bar.cy(), 5.0, tint.mix(c.text, 0.3));
-            let s = ui.spot(line, tr("Position"), 0.0, Act::Slide(Slide::Seek));
-            s.role = Role::Slider;
-            s.glow = None;
-            s.value = v;
-        }
-        let w = 56.0;
-        ui.text(&countdown(now as i64), keys.cut_left(w), 11.5, 400, c.dim);
-        ui.right(&countdown(t.duration as i64), keys.cut_right(w), 11.5, 400, c.dim);
+        let now = st.seeking.filter(|(key, _)| *key == t.key).map_or_else(|| t.now(), |(_, p)| p.min(t.duration));
+        let total = countdown(t.duration as i64);
+        let w = (ui.p.measure(&total, 11.5, 400) + 12.0).clamp(36.0, 80.0);
+        ui.text(&countdown(now as i64), a.cut_left(w), 11.5, 400, c.dim);
+        ui.right(&total, a.cut_right(w), 11.5, 400, c.dim);
+        media_line(ui, a, (now / t.duration) as f32, tint, tr("Position"), t.can_seek.then_some(Slide::Seek(t.key)));
     }
-    use smooth_platform::media::Cmd;
+
+    if let Some(s) = st.sound.player(&t.app, &st.wins) {
+        let mut volume = keys.cut_right(148.0);
+        let name = st.app_name(&s.exe);
+        let label = format!("{} · {name}", if s.muted { tr("Unmute") } else { tr("Mute") });
+        let mute = ui.icon_button(volume.cut_left(28.0).center(28.0, 28.0), speaker(s.volume, s.muted), &label, Act::MuteApp(s.exe.clone(), !s.muted));
+        mute.role = Role::Toggle(s.muted);
+        mute.tip = Some(label);
+        volume.cut_left(5.0);
+        let v = if s.muted { 0.0 } else { s.volume };
+        ui.right(&percent(v), volume.cut_right(42.0), 11.5, 400, c.dim);
+        media_line(ui, volume.center(volume.w, 22.0), v, c.text, &format!("{} · {name}", tr("Volume")), Some(Slide::App(s.exe.clone())));
+    }
     transport_keys(ui, keys, t.playing, t.can_prev.then_some(Cmd::Prev), Some(Cmd::Toggle), t.can_next.then_some(Cmd::Next));
+}
+
+fn media_line(ui: &mut Ui, line: Rect, value: f32, color: Color, label: &str, slide: Option<Slide>) {
+    let bar = line.center(line.w, 4.0);
+    let fill = bar.w * value.clamp(0.0, 1.0);
+    ui.p.fill(bar, 2.0, ui.c.text.alpha(0.16));
+    if fill > 0.0 {
+        ui.p.fill(rect(bar.x, bar.y, fill.max(4.0), bar.h), 2.0, color);
+    }
+    if let Some(slide) = slide {
+        ui.p.circle(bar.x + fill, bar.cy(), 4.5, color.mix(ui.c.text, 0.35));
+        let s = ui.spot(line, label, 0.0, Act::Slide(slide));
+        s.role = Role::Slider;
+        s.glow = None;
+        s.value = value;
+    }
 }
 
 pub(super) fn transport_keys(
@@ -207,7 +233,12 @@ pub(super) fn transport_keys(
     next: Option<smooth_platform::media::Cmd>,
 ) {
     let c = ui.c;
-    let m = keys.center(128.0, 32.0);
+    let shift = match (prev, next) {
+        (None, Some(_)) => -24.0,
+        (Some(_), None) => 24.0,
+        _ => 0.0,
+    };
+    let m = keys.center(128.0, 32.0).offset(shift, 0.0);
     let [p, k, n] = [0.0, 48.0, 96.0].map(|x| rect(m.x + x, m.y, 32.0, 32.0));
     if let Some(cmd) = prev {
         ui.icon_button(p, g::PREV, tr("Previous"), Act::Media(cmd));
