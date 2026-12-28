@@ -589,7 +589,14 @@ impl App {
                 self.squeeze(n, slot, false);
                 self.feel(n, slot, place, None);
             }
-            Grab::Slide(s, ..) => self.slide_end(&s),
+            Grab::Slide(s, r, thick) => {
+                // A tap on the rail may have no mouse move at all. Commit the
+                // release coordinate even if the last preview was never drawn.
+                if button == Button::Left && matches!(s, Slide::Seek(_)) {
+                    self.slide(&s, r, thick, x);
+                }
+                self.slide_end(&s);
+            }
             Grab::App { id, detached, .. } => self.drop_app(n, &id, detached, None),
             Grab::Start { win, .. } => {
                 self.cancel(Tick::StartGroup);

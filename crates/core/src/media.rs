@@ -40,6 +40,26 @@ pub fn seconds(label: &str) -> Option<f64> {
     parts.next().is_none().then_some(secs as f64)
 }
 
+/// The Store player rounds its slider to a percentage and reports whole seconds.
+/// Only retry a missed click if the clock is still on its original trajectory.
+#[derive(Debug, PartialEq)]
+pub enum SeekProgress {
+    Reached,
+    Unchanged,
+    MovedElsewhere,
+}
+
+pub fn seek_progress(duration: f64, target: f64, before: f64, after: f64, playing_for: f64) -> SeekProgress {
+    let tolerance = 1.0 + duration * 0.005;
+    if after >= target - tolerance && after <= target + tolerance + playing_for {
+        SeekProgress::Reached
+    } else if (after - before - playing_for).abs() <= 1.5 {
+        SeekProgress::Unchanged
+    } else {
+        SeekProgress::MovedElsewhere
+    }
+}
+
 /// The Store player exposes a whole-second clock and no track ID. Two releases
 /// with the same metadata can be saved independently, so don't guess on a tie.
 pub fn saved<'a>(artist: &str, duration: f64, tracks: impl Iterator<Item = (&'a str, i64, bool)>) -> Option<bool> {
@@ -127,6 +147,17 @@ mod tests {
         for bad in ["", "1", "-1:12", "2:4", "1:60", "a:00", "1:01:00:00", "4294967295:00"] {
             assert_eq!(seconds(bad), None);
         }
+    }
+
+    #[test]
+    fn a_rail_click_must_move_the_player_clock() {
+        use SeekProgress::*;
+        assert_eq!(seek_progress(225., 110., 128., 129., 1.2), Unchanged);
+        assert_eq!(seek_progress(225., 110., 128., 111., 1.2), Reached);
+        assert_eq!(seek_progress(225., 110., 128., 94., 1.2), MovedElsewhere);
+        assert_eq!(seek_progress(225., 170., 128., 128., 0.), Unchanged);
+        assert_eq!(seek_progress(225., 170., 128., 169., 0.), Reached);
+        assert_eq!(seek_progress(225., 129., 128., 129., 1.), Reached);
     }
 
     #[test]

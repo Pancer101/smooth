@@ -154,7 +154,8 @@ Slow work (files, network, icons, sound, media) lives on other threads and answe
 [Dark preview](images/media-controls-dark.png) · [Light preview](images/media-controls-light.png)
 
 The selected Windows media session supplies the track and timeline. The clock advances locally while playing.
-Dragging previews the time until release. A session or song change invalidates the drag.
+Clicking the rail seeks to the release point even when the mouse hasn't moved. Dragging previews
+the time until release. A session or song change invalidates the drag.
 Players that publish a duration without allowing seeks get a read-only progress bar.
 
 The Store edition of Yandex Music 4.54 reports zero for every timestamp. While its card is visible,
@@ -164,7 +165,8 @@ Smooth temporarily gives a minimised or covered player an empty window region an
 restore animation. It exposes just the target pixel, checks the song, duration and slider at that
 point, and clicks the percentage on the rail. It restores the pointer, focus and window state before
 removing the region. The watcher can remove a leftover region after a crash. Smooth reads the player's
-clock to confirm the new time. The rail rounds to whole percentages.
+clock to confirm the new time. The rail rounds to whole percentages. If the clock continues
+from the old position, Smooth can retry once. New user input or a change of focus cancels the retry.
 
 The heart invokes the player's own Like button. That button exposes no saved state, so Smooth reads
 the Store app's local Favorites playlist through a read-only SQLite connection. It matches title,
