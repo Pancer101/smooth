@@ -172,6 +172,14 @@ impl App {
                 self.st.tab = t;
                 self.dirty |= topic::VIEW;
             }
+            Act::AiTab(tab) => {
+                self.st.ai_tab = tab;
+                self.dirty |= topic::VIEW;
+                let panel = What::Widget(smooth_core::config::Island::Ai);
+                if !self.is_open(&panel, at.monitor) {
+                    self.act(Act::Toggle(panel), at);
+                }
+            }
             Act::Paste(id) => self.paste(id),
             Act::StashCopy(id) => self.copy_item(id),
             Act::Sort(s) => self.sort_clips(s),
@@ -220,11 +228,23 @@ impl App {
                 self.st.agents_compact ^= true;
                 self.dirty |= topic::AGENTS | topic::VIEW;
             }
+            Act::CodexThread(url) => {
+                let window = self.st.codex_window();
+                let link = self.link.clone();
+                self.expect();
+                self.close(false);
+                util::thread("codex-thread", move || {
+                    if !jobs::open_codex_thread(&url, window) {
+                        link.send(jobs::Msg::CodexOpenFailed);
+                    }
+                });
+            }
             Act::FocusAgent { pid, tool } => {
                 let win = smooth_platform::agents::window_for_pid(pid, &self.st.wins).or_else(|| {
                     let stems: &[&str] = match tool.as_str() {
                         "VS Code" => &["code", "code - insiders"],
                         "Antigravity" => &["antigravity"],
+                        "Codex" => &["codex"],
                         _ => &[],
                     };
                     self.st
@@ -243,7 +263,12 @@ impl App {
                     let needle = tool.split_whitespace().next().unwrap_or(&tool).to_ascii_lowercase();
                     let matched = self.st.apps.iter().find(|a| a.name.to_ascii_lowercase().contains(&needle)).map(|a| a.id.clone());
                     if let Some(id) = matched {
-                        self.show(&id);
+                        if let Some(window) = self.st.wins.iter().find(|w| self.st.owner.get(&w.hwnd) == Some(&id)).map(|w| w.hwnd) {
+                            self.close(false);
+                            wins::activate(window);
+                        } else {
+                            self.launch(id, false);
+                        }
                     }
                 }
             }

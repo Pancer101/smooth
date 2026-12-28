@@ -23,7 +23,7 @@ pub enum Service {
 }
 
 impl Service {
-    /// The four main services always shown on the agents island, in order.
+    /// The four main services on the Agents tab, in order.
     pub const CORE: [Service; 4] = [Service::Claude, Service::OpenAi, Service::Gemini, Service::Copilot];
 
     pub fn from_provider(raw: &str) -> Service {
@@ -84,7 +84,12 @@ pub enum Source {
     #[default]
     T3Code,
     /// A standalone CLI or app outside T3 Code.
-    Standalone { tool: String, pid: u32 },
+    Standalone {
+        tool: String,
+        pid: u32,
+        /// The row id came from Codex, not an editor's own conversation id.
+        codex: bool,
+    },
 }
 
 /// One thread the way T3 Code keeps it. What does not apply is empty.
@@ -165,6 +170,8 @@ pub struct Agent {
     pub detail: String,
     pub run: String,
     pub phase: Phase,
+    /// The client's read receipt. None when the client does not provide one.
+    pub unread: Option<bool>,
     pub service: Service,
     pub provider: String,
     pub source: Source,
@@ -173,6 +180,22 @@ pub struct Agent {
 }
 
 impl Agent {
+    pub fn unread_completion(&self) -> bool {
+        self.phase == Phase::Done && self.unread == Some(true)
+    }
+
+    fn completion_visible(&self, now: i64, window: i64) -> bool {
+        self.unread.unwrap_or_else(|| within(self.updated_at, now, window))
+    }
+
+    fn listed(&self, now: i64) -> bool {
+        match self.phase {
+            Phase::Done => self.completion_visible(now, PANEL_RECENT),
+            Phase::Failed => within(self.updated_at, now, PANEL_RECENT),
+            other => other.active(),
+        }
+    }
+
     pub fn is_t3(&self) -> bool {
         matches!(self.source, Source::T3Code)
     }
@@ -311,6 +334,7 @@ pub fn agents(rows: &[Row]) -> Vec<Agent> {
                 phase: phase(r),
                 service,
                 provider: provider_label(&r.provider, service),
+                unread: None,
                 source: Source::T3Code,
                 updated_at: r.updated_at,
             }
@@ -357,6 +381,7 @@ pub fn merge(t3: Vec<Agent>, standalone: Vec<Agent>, t3_sessions: &HashSet<Strin
             if a.phase.rank() > existing.phase.rank() {
                 existing.phase = a.phase;
             }
+            existing.unread = existing.unread.or(a.unread);
             if !a.title.is_empty() && (existing.title.is_empty() || existing.title == existing.project || existing.title == existing.source_name()) {
                 existing.title = a.title;
             }
@@ -367,7 +392,13 @@ pub fn merge(t3: Vec<Agent>, standalone: Vec<Agent>, t3_sessions: &HashSet<Strin
                 existing.detail = a.detail;
             }
             let prefer_source = match (&existing.source, &a.source) {
-                (Source::Standalone { tool: et, pid: ep }, Source::Standalone { tool: nt, pid: np }) => (nt == "VS Code" && et != "VS Code") || (*ep == 0 && *np != 0),
+                (Source::Standalone { tool: et, pid: ep, codex: ec }, Source::Standalone { tool: nt, pid: np, codex: nc }) => {
+                    if ec != nc {
+                        *nc
+                    } else {
+                        (nt == "VS Code" && et != "VS Code") || (*ep == 0 && *np != 0)
+                    }
+                }
                 _ => false,
             };
             if prefer_source {
@@ -390,7 +421,7 @@ pub fn summary(agents: &[Agent], now: i64) -> Vec<ServiceStatus> {
     let mut out: Vec<ServiceStatus> = Service::CORE.into_iter().map(|s| ServiceStatus { service: s, label: s.name().into(), phase: Phase::Idle, working: 0, waiting: 0, failed: 0, done: 0 }).collect();
     let mut others: Vec<String> = vec![];
     for a in agents {
-        if a.service == Service::Other && (a.phase.active() || matches!(a.phase, Phase::Failed | Phase::Done) && within(a.updated_at, now, PANEL_RECENT)) {
+        if a.service == Service::Other && a.listed(now) {
             let label = if a.provider.is_empty() { Service::Other.name().into() } else { a.provider.clone() };
             if !others.contains(&label) {
                 others.push(label);
@@ -428,7 +459,7 @@ pub fn summary(agents: &[Agent], now: i64) -> Vec<ServiceStatus> {
                         st.phase = Phase::Failed;
                     }
                 }
-                Phase::Done if within(a.updated_at, now, RECENT_DONE) => {
+                Phase::Done if a.completion_visible(now, RECENT_DONE) => {
                     st.done += 1;
                     if st.phase == Phase::Idle {
                         st.phase = Phase::Done;
@@ -454,9 +485,10 @@ fn matches_service(a: &Agent, st: &ServiceStatus) -> bool {
 
 /// Active and recent agents for one service, ordered by urgency then recency.
 pub fn visible_for<'a>(agents: &'a [Agent], st: &ServiceStatus, now: i64) -> Vec<&'a Agent> {
-    let mut list: Vec<&Agent> =
-        agents.iter().filter(|a| matches_service(a, st)).filter(|a| a.phase.active() || matches!(a.phase, Phase::Failed | Phase::Done) && within(a.updated_at, now, PANEL_RECENT)).collect();
-    list.sort_by(|a, b| b.phase.rank().cmp(&a.phase.rank()).then_with(|| b.updated_at.cmp(&a.updated_at)).then_with(|| a.title.cmp(&b.title)));
+    let mut list: Vec<&Agent> = agents.iter().filter(|a| matches_service(a, st) && a.listed(now)).collect();
+    list.sort_by(|a, b| {
+        b.phase.rank().cmp(&a.phase.rank()).then_with(|| b.unread_completion().cmp(&a.unread_completion())).then_with(|| b.updated_at.cmp(&a.updated_at)).then_with(|| a.title.cmp(&b.title))
+    });
     list
 }
 
@@ -507,6 +539,24 @@ fn codex_fallback_id(stem: &str) -> &str {
         }
     }
     stem
+}
+
+/// Rollout tails can miss the first message. Prefer the latest name for this exact id,
+/// including manual renames, and keep the rollout's title when the index is incomplete.
+pub fn apply_codex_titles(agents: &mut [Agent], index: &str) {
+    let mut pending: std::collections::HashMap<_, _> = agents.iter_mut().filter(|a| matches!(a.source, Source::Standalone { codex: true, .. })).map(|a| (a.id.as_str(), &mut a.title)).collect();
+    for line in index.lines().rev() {
+        if pending.is_empty() {
+            break;
+        }
+        let Ok(entry) = serde_json::from_str::<Value>(line) else { continue };
+        let Some(id) = entry["id"].as_str() else { continue };
+        if let Some(title) = pending.remove(id) {
+            if let Some(name) = entry["thread_name"].as_str().filter(|s| !s.trim().is_empty()) {
+                *title = short_title(name);
+            }
+        }
+    }
 }
 
 /// Read live status from a Codex CLI / VS Code session rollout `.jsonl`.
@@ -626,7 +676,8 @@ pub fn codex_session(jsonl: &str, fallback_id: &str, mtime: i64, now: i64, pid: 
         phase,
         service: Service::OpenAi,
         provider: Service::OpenAi.name().into(),
-        source: Source::Standalone { tool, pid },
+        unread: None,
+        source: Source::Standalone { tool, pid, codex: true },
         updated_at: updated,
     })
 }
@@ -713,7 +764,8 @@ pub fn claude_session(jsonl: &str, fallback_id: &str, fallback_project: &str, mt
         phase,
         service: Service::Claude,
         provider: Service::Claude.name().into(),
-        source: Source::Standalone { tool: "Claude Code".into(), pid },
+        unread: None,
+        source: Source::Standalone { tool: "Claude Code".into(), pid, codex: false },
         updated_at: updated,
     })
 }
@@ -813,7 +865,8 @@ pub fn copilot_session(events_jsonl: &str, workspace_yaml: &str, fallback_id: &s
         phase,
         service: Service::Copilot,
         provider: Service::Copilot.name().into(),
-        source: Source::Standalone { tool: "Copilot CLI".into(), pid },
+        unread: None,
+        source: Source::Standalone { tool: "Copilot CLI".into(), pid, codex: false },
         updated_at: updated,
     })
 }
@@ -894,7 +947,8 @@ pub fn gemini_session(content: &str, fallback_id: &str, fallback_project: &str, 
         phase,
         service: Service::Gemini,
         provider: Service::Gemini.name().into(),
-        source: Source::Standalone { tool: "Gemini CLI".into(), pid },
+        unread: None,
+        source: Source::Standalone { tool: "Gemini CLI".into(), pid, codex: false },
         updated_at: updated,
     })
 }
@@ -990,7 +1044,8 @@ pub fn vscode_chat_index(
             phase,
             service,
             provider,
-            source: Source::Standalone { tool: "VS Code".into(), pid: code_pid },
+            unread: None,
+            source: Source::Standalone { tool: "VS Code".into(), pid: code_pid, codex: service == Service::OpenAi && scheme.contains("codex") && id_aliases.contains_key(uuid) },
             updated_at: updated,
         });
     }
@@ -1079,7 +1134,8 @@ pub fn antigravity_agent(r: &AntigravityRow, now: i64, pid: u32, tool: &str) -> 
         phase,
         service: Service::Gemini,
         provider: Service::Gemini.name().into(),
-        source: Source::Standalone { tool: tool.to_string(), pid },
+        unread: None,
+        source: Source::Standalone { tool: tool.to_string(), pid, codex: false },
         updated_at: r.updated_at,
     })
 }
@@ -1188,6 +1244,63 @@ mod tests {
         let claude_rows = visible_for(&list, &sum[0], now);
         assert_eq!(claude_rows.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["c2", "c1"]);
     }
+    #[test]
+    fn codex_receipts_override_both_age_windows_only_for_finished_tasks() {
+        let now = PANEL_RECENT * 3;
+        let mut a = codex_session(r#"{"type":"event_msg","payload":{"type":"task_complete"}}"#, "id", 1, now, 42).unwrap();
+        let visible = |a: &Agent| {
+            let rows = std::slice::from_ref(a);
+            let service = summary(rows, now).into_iter().find(|s| s.service == Service::OpenAi).unwrap();
+            (service.done, service.active(), visible_for(rows, &service, now).len())
+        };
+        assert_eq!(visible(&a), (0, 0, 0));
+        a.unread = Some(true);
+        assert!(a.unread_completion());
+        assert_eq!(visible(&a), (1, 0, 1));
+        a.updated_at = now - 1;
+        a.unread = Some(false);
+        assert_eq!(visible(&a), (0, 0, 0));
+        a.unread = None;
+        assert_eq!(visible(&a), (1, 0, 1), "no receipt keeps the old recent-results behavior");
+        for phase in [Phase::Working, Phase::Approval, Phase::Question] {
+            a.phase = phase;
+            for unread in [false, true] {
+                a.unread = Some(unread);
+                assert!(!a.unread_completion());
+                assert_eq!(visible(&a), (0, 1, 1));
+            }
+        }
+    }
+
+    #[test]
+    fn duplicate_editor_rows_keep_the_codex_read_receipt() {
+        let mut desktop = codex_session(r#"{"type":"event_msg","payload":{"type":"task_complete"}}"#, "id", 100, 101, 42).unwrap();
+        let mut editor = desktop.clone();
+        editor.source = Source::Standalone { tool: "VS Code".into(), pid: 3, codex: false };
+        desktop.unread = Some(true);
+        for sessions in [vec![editor.clone(), desktop.clone()], vec![desktop, editor]] {
+            let rows = merge(vec![], sessions, &HashSet::new());
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0].unread_completion());
+            assert_eq!(rows[0].source_name(), "Codex");
+        }
+    }
+
+    #[test]
+    fn codex_titles_follow_renames_and_leave_unknown_sessions_alone() {
+        let session = |id| codex_session(r#"{"type":"event_msg","payload":{"type":"task_started"}}"#, id, 100, 101, 2).unwrap();
+        let mut rows = [session("one"), session("two")];
+        let fallback = rows[1].title.clone();
+        apply_codex_titles(
+            &mut rows,
+            r#"{"id":"one","thread_name":"Old title"}
+{"id":"one","thread_name":"New title"}
+{"partial":"#,
+        );
+        assert_eq!(rows[0].title, "New title");
+        assert_eq!(rows[1].title, fallback);
+    }
+
     #[test]
     fn parses_standalone_sessions_and_deduplicates_t3_code() {
         let now = 1_700_000_100;

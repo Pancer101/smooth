@@ -81,9 +81,8 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
         What::Island(I::Memory | I::Cpu | I::Disk | I::Network) => STATS,
         What::Widget(I::Memory | I::Cpu | I::Disk | I::Network) => STATS | ICONS,
-        What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
-        What::Island(I::Agents) => AGENTS | CLOCK,
-        What::Widget(I::Agents) => AGENTS | ICONS | CLOCK,
+        What::Island(I::Ai) => LIMITS | AGENTS | CLOCK,
+        What::Widget(I::Ai) => LIMITS | NOTES | AGENTS | ICONS | CLOCK | VIEW,
         What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
@@ -147,6 +146,7 @@ pub fn key(st: &State, w: &What) -> Key {
         ),
         What::Island(i) => (format!("{i:?}"), String::new()),
         What::Home => ("home".into(), format!("{:?}", st.tab)),
+        What::Widget(I::Ai) => ("ai".into(), format!("{:?}", st.ai_tab)),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
         What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), String::new()),
@@ -250,6 +250,13 @@ mod tests {
         st.tab = Tab::Todo;
         let todo = key(&st, &What::Home);
         assert_eq!(change(&home, &todo), Change::Content);
+        let ai = What::Widget(smooth_core::config::Island::Ai);
+        let limits = key(&st, &ai);
+        st.ai_tab = AiTab::Agents;
+        let agents = key(&st, &ai);
+        assert_eq!(change(&limits, &agents), Change::Content);
+        st.ai_tab = AiTab::Notes;
+        assert_eq!(change(&agents, &key(&st, &ai)), Change::Content);
         st.month = true;
         assert_eq!(change(&todo, &key(&st, &What::Home)), Change::InPlace);
         assert_eq!(change(&key(&st, &What::Settings(Page::General)), &key(&st, &What::Settings(Page::Look))), Change::Content);

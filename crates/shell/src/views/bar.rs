@@ -4,8 +4,8 @@ use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::{summary as agent_summary, Phase, ServiceStatus};
-use smooth_core::color::{Color, Palette};
-use smooth_core::config::{AgentsShows, Ai, Count, Detail, DiskShows, Island};
+use smooth_core::color::{rgb, Color, Palette};
+use smooth_core::config::{Ai, Count, Detail, DiskShows, Island};
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, span, tr, weekday_short};
@@ -77,13 +77,32 @@ pub fn draw(ui: &mut Ui, i: Island) {
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
         // Without words on it, it says them when pointed at.
         s.tip = match i {
-            Island::Ai if matches!(st.cfg.ai.detail, Detail::Rings | Detail::Icons) => Some(s.detail.clone()),
-            Island::Agents if st.cfg.bar.agents == AgentsShows::Dots => Some(s.detail.clone()),
+            Island::Ai if !s.detail.is_empty() => Some(s.detail.clone()),
             Island::ShowDesktop => Some(s.label.clone()),
             _ => None,
         };
     }
     island(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h }, st, ctx, i);
+}
+
+pub(super) fn ai_note_summary(st: &State) -> Option<String> {
+    let mut counts = std::collections::BTreeMap::new();
+    for (name, _) in st.ai_notes() {
+        *counts.entry(name).or_insert(0) += 1;
+    }
+    if counts.is_empty() {
+        return None;
+    }
+    let by_app = counts.into_iter().map(|(name, n)| format!("{name} {n}")).collect::<Vec<_>>().join(" · ");
+    Some(by_app)
+}
+
+pub(super) fn unread_dot(ui: &Ui, x: f32, y: f32) {
+    ui.p.circle(x, y, 4.0, if ui.c.dark { rgb(0x2196ff) } else { rgb(0x0075db) });
+}
+
+fn unread_summary(count: usize) -> String {
+    format!("{}  {count}", tr("Unread results"))
 }
 
 /// What an island says, in words.
@@ -98,18 +117,18 @@ fn detail(st: &State, i: Island) -> String {
         }),
         Island::Network => format!("{} {}, {} {}", tr("Download"), speed(s.down), tr("Upload"), speed(s.up)),
         Island::Ai => {
-            let all: Vec<_> = on_bar(st).map(|(p, w)| format!("{} {}", p.name, percent(st.cfg.ai.shown(w.used / 100.0)))).collect();
-            let what = if st.cfg.ai.count == Count::Left && !all.is_empty() { format!("{} ", tr("Left:")) } else { String::new() };
-            what + &all.join(", ")
-        }
-        Island::Agents => {
-            let all = agent_summary(st.agents.as_deref().unwrap_or(&[]), utc(st));
-            let busy: Vec<_> = all.iter().filter(|s| s.phase != Phase::Idle).map(|s| format!("{}: {}", if s.label == "Other" { tr("Other") } else { s.label.as_str() }, service_state(s))).collect();
-            if busy.is_empty() {
-                tr("All quiet").to_string()
-            } else {
-                busy.join(" · ")
+            let limits: Vec<_> = on_bar(st).map(|(p, w)| format!("{} {}", p.name, percent(st.cfg.ai.shown(w.used / 100.0)))).collect();
+            let what = if st.cfg.ai.count == Count::Left && !limits.is_empty() { format!("{} ", tr("Left:")) } else { String::new() };
+            let mut lines = vec![what + &limits.join(", ")];
+            for s in agent_summary(st.agents.as_deref().unwrap_or(&[]), utc(st)).iter().filter(|s| s.phase.active() || s.phase == Phase::Failed) {
+                lines.push(format!("{}: {}", s.label, service_state(s)));
             }
+            let unread = st.unread_completions();
+            if unread > 0 {
+                lines.push(unread_summary(unread));
+            }
+            lines.retain(|line| !line.is_empty());
+            lines.join(" · ")
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
         _ => String::new(),
@@ -146,7 +165,6 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Disk => w("Disks"),
         Island::Network => w("Network"),
         Island::Ai => w("AI limits"),
-        Island::Agents => w("Agents"),
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
@@ -429,6 +447,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Ai => {
             let mut any = false;
             let cfg = &st.cfg.ai;
+            let unread = st.unread_completions();
             if cfg.detail == Detail::Rings && on_bar(st).next().is_some() {
                 // One small thing, quiet until a limit is nearly used up. The rest is a click away.
                 f.x = (f.h - 24.0) / 2.0;
@@ -438,77 +457,52 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                         ui.p.ring(r.cx(), r.cy(), 10.6 - 3.7 * i as f32, 2.3, cfg.shown(v), if v > 0.8 { load_color(&c, v) } else { c.dim }, load_track(&c, v));
                     }
                 });
-                f.x += (f.h - 24.0) / 2.0;
-                return;
-            }
-            for (p, w) in on_bar(st) {
-                let v = w.used / 100.0;
-                let shown = cfg.shown(v);
-                f.gap(if any { 12.0 } else { 0.0 });
-                any = true;
-                if cfg.detail == Detail::Icons {
-                    if let Some(icon) = p.icon() {
-                        f.add(18.0, |ui, r| provider_icon(ui, r, icon, c.text));
-                    } else {
+                if unread == 0 {
+                    f.x += (f.h - 24.0) / 2.0;
+                    return;
+                }
+            } else {
+                for (p, w) in on_bar(st) {
+                    let v = w.used / 100.0;
+                    let shown = cfg.shown(v);
+                    f.gap(if any { 12.0 } else { 0.0 });
+                    any = true;
+                    if cfg.detail == Detail::Icons {
+                        if let Some(icon) = p.icon() {
+                            f.add(18.0, |ui, r| provider_icon(ui, r, icon, c.text));
+                        } else {
+                            f.text(&p.name, 12.5, 400, c.dim);
+                        }
+                        f.gap(5.0);
+                    }
+                    f.add(20.0, |ui, r| ui.p.ring(r.cx(), r.cy(), 8.5, 3.0, shown, load_color(&c, v), load_track(&c, v)));
+                    f.gap(7.0);
+                    if cfg.detail == Detail::Names {
                         f.text(&p.name, 12.5, 400, c.dim);
+                        f.gap(5.0);
                     }
-                    f.gap(5.0);
+                    f.sized(&percent(shown), "88%", 13.0, 600, c.text);
                 }
-                f.add(20.0, |ui, r| ui.p.ring(r.cx(), r.cy(), 8.5, 3.0, shown, load_color(&c, v), load_track(&c, v)));
-                f.gap(7.0);
-                if cfg.detail == Detail::Names {
-                    f.text(&p.name, 12.5, 400, c.dim);
-                    f.gap(5.0);
-                }
-                f.sized(&percent(shown), "88%", 13.0, 600, c.text);
-            }
-            if !any {
-                f.icon(g::BOLT, 14.0, c.dim);
-                f.gap(7.0);
-                f.text(tr("AI limits"), 12.5, 400, c.dim);
-            }
-        }
-        Island::Agents => {
-            let list = agent_summary(st.agents.as_deref().unwrap_or(&[]), utc(st));
-            let dots = st.cfg.bar.agents == AgentsShows::Dots;
-            if dots {
-                f.gap(2.0);
-            }
-            for (idx, s) in list.iter().enumerate() {
-                if idx > 0 {
-                    f.gap(if dots { 8.0 } else { 11.0 });
-                }
-                let col = phase_color(&c, s.phase);
-                let active = s.phase.active();
-                let r_dot = if active || s.phase == Phase::Failed { 3.8 } else { 3.0 };
-                f.add(10.0, |ui, r| {
-                    if active {
-                        ui.p.circle(r.cx(), r.cy(), 6.2, col.alpha(0.22));
-                    }
-                    ui.p.circle(r.cx(), r.cy(), r_dot, col);
-                });
-                if !dots {
-                    f.gap(4.0);
-                    let (weight, text_col) = if active || s.phase == Phase::Failed {
-                        (600, c.text)
-                    } else if s.phase == Phase::Done {
-                        (400, c.dim)
-                    } else {
-                        (400, c.faint)
-                    };
-                    let name = if s.label == "Other" { tr("Other") } else { s.label.as_str() };
-                    f.text(name, 12.5, weight, text_col);
-                }
-                if s.active() > 0 {
-                    f.gap(if dots { 3.0 } else { 4.0 });
-                    f.text(&s.active().to_string(), 12.0, 600, col);
-                } else if s.phase == Phase::Failed {
-                    f.gap(3.0);
-                    f.text("!", 12.0, 600, c.bad);
+                if !any {
+                    f.icon(g::BOLT, 14.0, c.dim);
+                    f.gap(7.0);
+                    f.text(tr("AI limits"), 12.5, 400, c.dim);
                 }
             }
-            if dots {
-                f.gap(2.0);
+            if unread > 0 {
+                f.gap(9.0);
+                let from = f.x;
+                f.add(1.0, |ui, r| ui.p.fill(r.center(1.0, 16.0), 0.5, c.track));
+                f.gap(9.0);
+                f.add(8.0, |ui, r| unread_dot(ui, r.cx(), r.cy()));
+                f.gap(6.0);
+                f.sized(&unread.to_string(), "8", 13.0, 600, c.text);
+                if let Some(ui) = &mut f.ui {
+                    let s = ui.spot(rect(from, 3.0, f.x - from + 11.0, f.h - 6.0), tr("Agents"), 16.0, Act::AiTab(AiTab::Agents));
+                    s.alt = Act::Open(What::Menu(Menu::Bar));
+                    s.detail = unread_summary(unread);
+                    s.tip = Some(s.detail.clone());
+                }
             }
         }
         Island::Github => {
@@ -903,6 +897,53 @@ pub fn code(ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ai_notes_tab_counts_windows_notifications_separately() {
+        use super::*;
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let note = |id, app: &str| smooth_platform::notify::Note { id, app: app.into(), aumid: app.into(), title: "Codex".into(), body: String::new(), at: 1, link: None, face: None };
+        st.notes = vec![note(1, "Codex"), note(2, "Mail"), note(3, "Claude"), note(4, "Codex")];
+        st.toast = Some(Toast { note: st.notes[0].clone(), until: std::time::Instant::now(), to: To::Sender });
+        assert_eq!(st.unread_completions(), 0);
+        assert!(detail(&st, Island::Ai).is_empty());
+        assert_eq!(st.ai_notes().count(), 3);
+        assert_eq!(ai_note_summary(&st).as_deref(), Some("Claude 1 · Codex 2"));
+        st.notes.retain(|n| n.id != 1);
+        assert_eq!(st.ai_notes().count(), 2);
+        st.notes.retain(|n| n.id == 2);
+        assert!(ai_note_summary(&st).is_none());
+    }
+
+    #[test]
+    fn ai_island_counts_only_finished_unread_chats() {
+        use super::*;
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let task = |id: &str, phase, unread| {
+            let mut a = smooth_core::agents::codex_session(r#"{"type":"event_msg","payload":{"type":"task_complete"}}"#, id, 100, 101, 42).unwrap();
+            a.phase = phase;
+            a.unread = unread;
+            a
+        };
+        st.agents = Some(vec![
+            task("old", Phase::Done, Some(true)),
+            task("new", Phase::Done, Some(true)),
+            task("opened", Phase::Done, Some(false)),
+            task("unknown", Phase::Done, None),
+            task("working", Phase::Working, Some(true)),
+            task("approval", Phase::Approval, Some(true)),
+            task("failed", Phase::Failed, Some(true)),
+        ]);
+        assert_eq!(st.unread_completions(), 2);
+        assert!(detail(&st, Island::Ai).contains(&unread_summary(2)));
+        st.agents.as_mut().unwrap()[0].unread = Some(false);
+        assert_eq!(st.unread_completions(), 1);
+        st.agents.as_mut().unwrap()[1].unread = Some(false);
+        assert_eq!(st.unread_completions(), 0);
+        assert!(!detail(&st, Island::Ai).contains(tr("Unread results")));
+    }
+
     #[test]
     fn show_desktop_is_a_button_without_a_panel() {
         use super::*;
