@@ -1433,7 +1433,7 @@ impl Default for Alerts {
             quiet_shared: true,
             in_pill: true,
             card: Corner::Off,
-            only_ours: false,
+            only_ours: true,
             flashing: false,
             screen: TellOn::All,
             telegram: false,
@@ -2285,6 +2285,18 @@ standalone_agents = false"#
         assert_eq!(c.look.shadows, 40.0);
         assert_eq!(Config::parse("[look]\nshadow = 0.4\nshadows = 15").look.shadows, 15.0);
     }
+    #[test]
+    fn windows_banners_need_a_replacement() {
+        let mut c = Config::parse("[alerts]\nin_pill = true");
+        assert!(c.hides_banners());
+        c.alerts.in_pill = false;
+        assert!(c.reads_notifications() && !c.hides_banners());
+        c.alerts.island = true;
+        assert!(c.hides_banners());
+        c.alerts.only_ours = false;
+        assert!(!Config::parse(&toml::to_string(&c).unwrap()).hides_banners());
+    }
+
     #[test]
     fn notification_island_config_round_trip() {
         let mut c = Config::default();

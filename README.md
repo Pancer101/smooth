@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
 <h1 align="center">Smooth</h1>
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
-<p align="center"><a href="https://github.com/fursonek/smooth/releases/latest">Download</a> · <a href="https://discord.gg/ypYdthMUR6">Discord</a> · <a href="CHANGELOG.md">What is new</a></p>
+<p align="center"><a href="https://github.com/Pancer101/smooth/releases/latest">Download the Pancer101 fork</a> · <a href="https://github.com/fursonek/smooth">Upstream project</a> · <a href="CHANGELOG.md">What is new</a></p>
 
 ![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
 
@@ -57,10 +57,17 @@ What you chose for the same letters before comes first. Pinned apps can be dragg
 Below them are all apps, as tiles or as a list with letters. Start opens out of the pill, at its button or in the middle of the screen, and the web is
 searched with the engine you like, or with an address of your own.
 
+In **Settings → Start and search**, expand **Show pinned apps** and choose **Import**. Check the shortcut and folder counts
+before adding missing apps or replacing your Smooth pins. **Undo import** restores the previous layout, even after a restart,
+until you edit those pins. If Windows supplies only the list of apps, the preview shows zero folders.
+
 **Games** brings together games installed through Steam, Epic Games, Riot Games, Ubisoft, GOG, EA, Battle.net and Xbox.
 Type to search, mark favourites to keep them at the front, or add a game yourself. In Settings → Games, choose a button
 beside Start or a keyboard shortcut. Wall, Spotlight and Carousel open next to the bar, centred along its edge.
 Icons follows the same panel settings as the other buttons on the bar.
+
+**Files and folders** can be dropped on the bar. Click a pinned folder to browse its contents.
+See the [folder demo](docs/images/dock-folders.gif) and the [window transitions](docs/images/window-motion.gif).
 
 **Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete or Ctrl+W to close.
 
@@ -154,9 +161,10 @@ select the count to see the rest in quick settings. If a click on an app that on
 *Open by its tray icon* in its menu on the bar. Switch on *An arrow for the other tray icons* there to open all that are not pinned
 in a small panel at the bar instead.
 
-If a message shows twice, as a banner of Windows and in the pill, choose one of them under *Settings → Notifications*. To keep the pill,
-switch on *Hide the banners of Windows*. To keep the banners, set *Show new ones* to *Off*. If you turn off the banners of an app in Windows itself,
-leave its notifications in the notification center on: Smooth reads them there.
+By default, Smooth hides duplicate Windows banners while the pill or notification island shows messages.
+Calls, alarms and reminders keep their Windows buttons. Notifications stay in Notification Center.
+To see both banners again, turn off *Settings → Notifications → Hide the banners of Windows*.
+Smooth keeps your previous choice and leaves Windows settings unchanged. Trial mode (`--try`) leaves banners visible.
 
 A right click on a message, in the pill or in the home panel, keeps its app quiet from then on. If it only said that a window or an icon flashes, that
 alone can be ignored. *Settings → Notifications* lists both.
@@ -173,8 +181,8 @@ Replacing a part of the system is only acceptable if it can never leave you with
 
 ## Getting it
 
-Download `smooth.exe` from the [latest release](https://github.com/fursonek/smooth/releases/latest), or `smooth-arm64.exe` for a PC with
-an ARM processor. It is one file:
+This build checks the [Pancer101 fork](https://github.com/Pancer101/smooth/releases/latest) for updates.
+Download `smooth.exe` for x64 or `smooth-arm64.exe` for ARM64 when available. Features on `main` may be newer than the published release.
 
 ```
 smooth.exe --try        beside the Windows taskbar, no keys taken
@@ -188,7 +196,7 @@ The file is not signed, so Windows may warn about it the first time. To build it
 Visual Studio C++ build tools, and run `cargo build --release`; the program is then in `target\release`.
 
 **If Microsoft Defender calls it a trojan**, first check that your file is the published one. In PowerShell, this should print the sum
-that the [release page](https://github.com/fursonek/smooth/releases) shows next to the file:
+that the [release page](https://github.com/Pancer101/smooth/releases) shows next to the file:
 
 ```
 (Get-FileHash .\smooth.exe -Algorithm SHA256).Hash
@@ -198,8 +206,8 @@ If it differs, do not run the file. If it is the same, you have the published fi
 a [suspected false alarm](https://www.microsoft.com/wdsi/filesubmission), with the name Defender gave. Names that end in `!ml` come from
 machine learning and not from a known virus, but only Microsoft can take the detection back. Please leave Defender switched on.
 
-From 0.6.0 on, each release also carries a proof that GitHub built it from this source:
-`gh attestation verify smooth.exe -R fursonek/smooth`.
+For fork releases with a GitHub build attestation, verify the downloaded executable with
+`gh attestation verify smooth.exe -R Pancer101/smooth`.
 
 `--quit` ends it, and `--uninstall` (or *Installed apps* in Windows) removes it, with everything it added elsewhere. Settings, to-dos and the rest live in
 `%LOCALAPPDATA%\Smooth`; `config.toml` can be edited by hand, and a change counts as soon as the file is saved. They are only deleted if you say so.
@@ -235,7 +243,7 @@ else talks to the network only once you switch it on:
 
 | | |
 |---|---|
-| New versions | nothing about you or your computer, to [GitHub](https://github.com/fursonek/smooth/releases) |
+| New versions | nothing about you or your computer, to [GitHub](https://github.com/Pancer101/smooth/releases) |
 | Weather, and the air if you ask for it | what you type to find your town, then its coordinates (or those of where you are, to about a kilometre, if you choose that), to [Open-Meteo](https://open-meteo.com) |
 | GitHub activity | your public contributions page, once you enter a user name |
 | Calendars | the `.ics` addresses you add |
