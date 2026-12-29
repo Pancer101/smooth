@@ -1,6 +1,7 @@
 //! What is playing, from whichever app plays it.
 use crate::image::{self, Pixels};
 use crate::Post;
+use smooth_core::media::SeekClock;
 use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
@@ -218,7 +219,7 @@ impl Drop for Watch {
     }
 }
 
-fn read(s: &Session, song: &(String, String, Option<Arc<Pixels>>), sources: usize, key: u64, cmd: Cmd) -> Result<Track> {
+fn read(s: &Session, song: &(String, String, Option<Arc<Pixels>>), sources: usize, key: u64, cmd: Cmd, clock: &mut Option<SeekClock>) -> Result<Track> {
     let i = s.GetPlaybackInfo()?;
     let c = i.Controls()?;
     let t = s.GetTimelineProperties()?;
@@ -249,10 +250,12 @@ fn read(s: &Session, song: &(String, String, Option<Arc<Pixels>>), sources: usiz
         sources,
     };
     if let Cmd::Seek(k, pos) = cmd {
-        if k == key && track.can_seek {
-            let ticks = (pos.clamp(0.0, duration) * TICKS) as i64;
+        if k == key && track.can_seek && pos.is_finite() {
+            let pos = pos.clamp(0.0, duration);
+            let ticks = (pos * TICKS) as i64;
             if s.TryChangePlaybackPositionAsync(start.saturating_add(ticks)).and_then(|op| op.join()).unwrap_or(false) {
                 (track.position, track.at) = (pos, Instant::now());
+                *clock = Some(SeekClock::new(key, pos, playing, track.at));
             }
         }
     }
@@ -329,6 +332,7 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
         let mut key = 0;
         let mut panel = false;
         let mut reader: Option<yandex::Reader> = None;
+        let mut clock = None;
         let mut all: Vec<Session> = vec![];
         loop {
             if let Cmd::Panel(open) = cmd {
@@ -398,7 +402,10 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
             } else {
                 song = Default::default();
             }
-            let mut now = watch.as_ref().and_then(|w| read(&w.session, &song, all.len(), key, cmd).ok()).filter(|t| !t.title.is_empty());
+            if matches!(cmd, Cmd::Seek(..) | Cmd::Next | Cmd::Prev | Cmd::Other | Cmd::Panel(false)) {
+                clock = None;
+            }
+            let mut now = watch.as_ref().and_then(|w| read(&w.session, &song, all.len(), key, cmd, &mut clock).ok()).filter(|t| !t.title.is_empty());
             let mut poll = None;
             let mut waiting = false;
             let mut force = matches!(cmd, Cmd::Seek(..) | Cmd::Like(..));
@@ -413,6 +420,11 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                     if panel {
                         force |= reader.seeking();
                         reader.update(track, cmd, &mut inbox);
+                        if let Cmd::Seek(k, pos) = cmd {
+                            if k == key && reader.confirming_seek() {
+                                clock = Some(SeekClock::new(key, pos, track.playing, Instant::now()));
+                            }
+                        }
                         // Don't send the old clock over a newer local preview.
                         waiting = reader.seeking() || (!track.can_like && reader.confirming_like(key, true)) || (force && inbox.seek_replaced(key));
                     } else if reader.confirming_like(key, false) {
@@ -432,6 +444,21 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                 }
             } else {
                 reader = None;
+            }
+            // Correct only the display clock. The Store reader must see the
+            // original time when deciding whether a missed click needs a retry.
+            if !waiting {
+                if let (Some(guard), Some(t)) = (&mut clock, &mut now) {
+                    if let Some((pos, left)) = guard.sample(t.key, t.position, t.playing, t.at) {
+                        t.position = pos;
+                        poll = Some(poll.map_or(left, |delay| delay.min(left)));
+                    } else {
+                        clock = None;
+                        force = true;
+                    }
+                } else {
+                    clock = None;
+                }
             }
             // Hold the preview until confirmed. A refusal must replace it even
             // when the clock hasn't moved since our last message.

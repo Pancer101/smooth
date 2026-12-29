@@ -389,11 +389,20 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             Some(("settings", p)) => What::Settings(page(p)?),
             Some(("widget", i)) => What::Widget(island(i)?),
             Some(("pill", mode)) => {
-                if mode != "music" {
+                if !mode.starts_with("music") {
                     st.track = None;
                 }
                 let soon = Instant::now() + Duration::from_secs(60);
                 match mode {
+                    "music-keys" | "music-radio" | "music-long" => {
+                        st.music_keys = Some(1);
+                        let t = st.track.as_mut()?;
+                        if mode == "music-radio" {
+                            t.can_prev = false;
+                        } else if mode == "music-long" {
+                            t.title = "Northern Lights over the Old Harbour".into();
+                        }
+                    }
                     "toast" => st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: soon, to: To::Sender }),
                     "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),

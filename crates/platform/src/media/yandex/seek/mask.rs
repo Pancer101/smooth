@@ -1,11 +1,11 @@
-//! A minimised XAML slider has no input surface. Restore its frame with an
-//! empty region, expose just the slider pixel, then put the window back before
-//! removing the region. Never replace a custom region supplied by the player.
+//! A minimised XAML slider needs an attached frame for keyboard input.
+//! Keep the region empty until the window is back in place. Never replace
+//! a custom region supplied by the player.
 use crate::{util, wins};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 use windows::core::{w, BOOL, PCWSTR};
-use windows::Win32::Foundation::{HANDLE, HWND, POINT, RECT};
+use windows::Win32::Foundation::{HANDLE, HWND, RECT};
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -13,8 +13,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const OWNER: PCWSTR = w!("Smooth.Yandex.Seek");
 const FRAME: PCWSTR = w!("Smooth.Yandex.Seek.Frame");
 
-// XAML creates a separate top-level time label on each press. Mask it at
-// CREATE, before XAML gives it its first non-empty rectangle.
+// XAML creates a separate top-level time label when the slider gains focus.
+// Catch it at CREATE, before it gets its first non-empty rectangle.
 static SLIDER_CORE: AtomicIsize = AtomicIsize::new(0);
 thread_local! {
     static CLIPPED: Cell<Option<HWND>> = const { Cell::new(None) };
@@ -49,6 +49,12 @@ pub(crate) fn seek_popup(popup: HWND, shown: bool) {
             }
             return;
         }
+        // CREATE can arrive before XAML shows the popup. Repeat the hide
+        // on SHOW only for the exact window we already claimed.
+        if CLIPPED.get() == Some(popup) && GetPropW(popup, OWNER).0 as usize == std::process::id() as usize {
+            let _ = ShowWindowAsync(popup, SW_HIDE);
+            return;
+        }
         let core = util::hwnd(SLIDER_CORE.load(Relaxed));
         if core.is_invalid() || GetWindow(popup, GW_OWNER).ok() != Some(GetAncestor(core, GA_ROOT)) {
             return;
@@ -73,6 +79,10 @@ pub(crate) fn seek_popup(popup: HWND, shown: bool) {
         // for it, and other menus may open while the player gives up focus.
         if SLIDER_CORE.compare_exchange(util::id(core), 0, Relaxed, Relaxed).is_ok() && SetPropW(popup, OWNER, Some(owner)).is_ok() {
             CLIPPED.set(Some(popup));
+            // An empty region clips the digits but XAML can still paint
+            // the backdrop. Queue the hide before SetWindowRgn can block
+            // on the player's UI thread. Keep clipping until HIDE.
+            let _ = ShowWindowAsync(popup, SW_HIDE);
             if !clip(popup, 0, 0, 0) {
                 CLIPPED.set(None);
                 let _ = RemovePropW(popup, OWNER);
@@ -198,20 +208,13 @@ impl Mask {
         unsafe { GetWindowRgnBox(self.player, &mut RECT::default()) == NULLREGION && frame_enabled(self.player) == Ok(false) }
     }
 
-    pub(super) fn hide(&self) -> Result<(), ()> {
+    fn hide(&self) -> Result<(), ()> {
         unsafe {
             if !clip(self.player, 0, 0, 0) {
                 return Err(());
             }
             DwmFlush().map_err(|_| ())?;
             self.hidden().then_some(()).ok_or(())
-        }
-    }
-
-    pub fn expose(&self, point: POINT) -> bool {
-        unsafe {
-            let mut r = RECT::default();
-            GetWindowRect(self.player, &mut r).is_ok() && clip(self.player, point.x - r.left, point.y - r.top, 1)
         }
     }
 }
@@ -293,13 +296,13 @@ mod tests {
             unsafe { DefWindowProcW(h, msg, w, l) }
         }
         unsafe {
-            // Hidden windows exercise the real owner, class and region checks.
+            // Keep the popup off screen while exercising real visibility changes.
             let instance = GetModuleHandleW(None).unwrap().into();
             let class = w!("Xaml_WindowedPopupClass");
             let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: instance, lpszClassName: class, ..Default::default() };
             assert_ne!(RegisterClassW(&wc), 0);
             let core = CreateWindowExW(WS_EX_NOACTIVATE, w!("STATIC"), None, WS_POPUP, 0, 0, 200, 80, None, None, None, None).unwrap();
-            let make = |owner| CreateWindowExW(WS_EX_NOACTIVATE, class, None, WS_POPUP, 0, 0, 46, 30, owner, None, Some(instance), None).unwrap();
+            let make = |owner| CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, class, None, WS_POPUP, -32000, -32000, 46, 30, owner, None, Some(instance), None).unwrap();
             let tip = make(Some(core));
             let other = make(None);
             let region = |h| GetWindowRgnBox(h, &mut RECT::default());
@@ -309,10 +312,28 @@ mod tests {
             seek_popup(other, true);
             assert_eq!(region(other), RGN_ERROR);
             seek_popup(tip, true);
+            // XAML can show the window after the CREATE notification.
+            let _ = ShowWindow(tip, SW_SHOWNOACTIVATE);
+            assert!(IsWindowVisible(tip).as_bool());
+            seek_popup(tip, true);
+            // The test owns the popup, so it must run the UI message loop
+            // that normally processes ShowWindowAsync in the player.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+            let mut msg = MSG::default();
+            while IsWindowVisible(tip).as_bool() && std::time::Instant::now() < deadline {
+                if PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&msg);
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+            assert!(!IsWindowVisible(tip).as_bool());
             drop(arm);
             assert_eq!(region(tip), NULLREGION);
             seek_popup(tip, false);
+            let _ = ShowWindow(tip, SW_SHOWNOACTIVATE);
             seek_popup(tip, true);
+            assert!(IsWindowVisible(tip).as_bool());
             assert_eq!(region(tip), RGN_ERROR);
             assert!(GetPropW(tip, OWNER).is_invalid());
             DestroyWindow(other).unwrap();

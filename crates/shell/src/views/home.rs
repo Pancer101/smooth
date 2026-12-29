@@ -12,6 +12,7 @@ use smooth_platform::media::Cmd;
 const W: f32 = 456.0;
 const PAD: f32 = 18.0;
 const LIST: f32 = 186.0;
+const MUSIC: f32 = 118.0; // 12 + 38 for the title + 24 for seeking + 32 for the keys + 12
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
@@ -45,7 +46,7 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     if h.media && st.track.is_some() {
         // A card on its own still needs room for a square cover and both sliders.
         let last = !h.timer && tab(st).is_none() && !h.calendar;
-        y += 116.0 + if last { PAD } else { 10.0 };
+        y += MUSIC + if last { PAD } else { 10.0 };
     }
     if h.timer {
         y += 52.0 + 10.0;
@@ -82,7 +83,7 @@ pub fn draw(ui: &mut Ui) {
     ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
     if h.media && st.track.is_some() {
-        media(ui, a.cut_top(116.0));
+        media(ui, a.cut_top(MUSIC));
         a.cut_top(10.0);
     }
     if h.timer {
@@ -151,7 +152,7 @@ fn media(ui: &mut Ui, r: Rect) {
     let open = player_target(st, &t.app);
     ui.p.fill_gradient(r, 18.0, &[(0.0, tint.alpha(0.26)), (1.0, tint.alpha(0.07))], true);
     let mut a = r.inset(12.0, 12.0);
-    let cover = a.cut_left(92.0);
+    let cover = a.cut_left(a.h);
     match &st.cover {
         Some(k) => ui.p.image(&k.1, cover, 13.0, 1.0),
         None => {

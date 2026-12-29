@@ -10,6 +10,7 @@ use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, span, tr, weekday_short};
 use smooth_core::{rect, Rect};
+use smooth_platform::media::Cmd;
 
 pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
@@ -344,7 +345,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let c = f.c;
     let day = Date::of(st.now);
     match i {
-        Island::Pill => return pill(f, st),
+        Island::Pill => return pill(f, st, ctx.monitor),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
@@ -704,7 +705,7 @@ pub fn shot_place(st: &State) -> Option<Rect> {
     Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
 }
 
-fn pill(f: &mut Flow, st: &State) {
+fn pill(f: &mut Flow, st: &State, monitor: isize) {
     let c = f.c;
     match st.pill() {
         Pill::Idle => {
@@ -767,9 +768,23 @@ fn pill(f: &mut Flow, st: &State) {
                     ui.text(&t.artist, a, 11.5, 400, c.dim);
                 }
             });
-            f.gap(14.0);
-            f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
-            f.gap(16.0);
+            if st.music_keys == Some(monitor) {
+                // Keep the title and artist at their usual width. Only replace the wave.
+                let play = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
+                let buttons = [(t.can_prev, g::PREV, tr("Previous"), Cmd::Prev), (true, play.0, play.1, Cmd::Toggle), (t.can_next, g::NEXT, tr("Next"), Cmd::Next)];
+                let gap = if !t.can_prev && !t.can_next { 13.0 } else { 8.0 };
+                f.gap(gap);
+                for (_, glyph, label, cmd) in buttons.into_iter().filter(|b| b.0) {
+                    f.add(30.0, |ui, r| {
+                        ui.icon_button(r.center(30.0, 30.0), glyph, label, Act::Media(cmd));
+                    });
+                }
+                f.gap(gap);
+            } else {
+                f.gap(14.0);
+                f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
+                f.gap(16.0);
+            }
         }
         Pill::Timer => {
             let Some(t) = &st.timer else { return };
@@ -924,6 +939,42 @@ pub fn code(ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hover_keeps_the_song_and_only_grows_the_pill_on_its_screen() {
+        use super::*;
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.own.push(smooth_core::store::OwnEvent { title: "Next".into(), start: st.now + 600 });
+        st.track = Some(smooth_platform::media::Track {
+            key: 1,
+            app: "player".into(),
+            title: "Northern Lights".into(),
+            artist: "The Quiet Hours".into(),
+            cover: None,
+            playing: true,
+            position: 0.0,
+            duration: 200.0,
+            at: std::time::Instant::now(),
+            can_prev: true,
+            can_next: true,
+            can_seek: true,
+            can_like: false,
+            liked: None,
+            sources: 1,
+        });
+        let fonts = smooth_compose::Gfx::fonts().unwrap();
+        let width = |st: &State, monitor| size(st, &fonts, Ctx { apps: 0, monitor, w: 1920.0, h: 1080.0 }, Island::Pill).0;
+        let rest = width(&st, 1);
+        st.music_keys = Some(1);
+        assert_eq!((width(&st, 1), width(&st, 2)), (rest + 50.0, rest));
+        st.track.as_mut().unwrap().can_prev = false;
+        assert_eq!(width(&st, 1), rest + 20.0);
+        st.track.as_mut().unwrap().playing = false;
+        assert_eq!(st.pill(), Pill::Media);
+        st.music_keys = None;
+        assert!(matches!(st.pill(), Pill::Next(..)));
+    }
+
     #[test]
     fn ai_notes_tab_counts_windows_notifications_separately() {
         use super::*;

@@ -473,6 +473,8 @@ pub struct State {
 
     pub track: Option<os::media::Track>,
     pub seeking: Option<(u64, f64)>,
+    /// Only the music pill under the pointer shows transport controls.
+    pub music_keys: Option<isize>,
     pub players: Vec<os::media::Player>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     pub levels: [f32; os::audio::BANDS],
@@ -585,6 +587,7 @@ impl State {
             failed: Default::default(),
             track: None,
             seeking: None,
+            music_keys: None,
             players: vec![],
             cover: None,
             levels: Default::default(),
@@ -810,7 +813,7 @@ impl State {
             Pill::Code
         } else if self.timer.is_some() {
             Pill::Timer
-        } else if self.track.as_ref().is_some_and(|t| t.playing) {
+        } else if self.track.as_ref().is_some_and(|t| t.playing || self.music_keys.is_some()) {
             Pill::Media
         } else if let Some((start, title)) = self.next_event() {
             Pill::Next(start, title.into())

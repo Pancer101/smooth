@@ -475,6 +475,12 @@ impl App {
 
     /// Repaint what changed and find out when something happens next.
     fn settle(&mut self) -> Option<Instant> {
+        // Keep pause and resume in the same place until the pointer leaves.
+        let keys = self.over_music();
+        if self.st.music_keys != keys {
+            self.st.music_keys = keys;
+            self.dirty |= topic::PILL;
+        }
         if self.dirty != 0 {
             self.aside();
             let dirty = std::mem::take(&mut self.dirty);

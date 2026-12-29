@@ -6,6 +6,11 @@ use std::time::{Duration, Instant};
 #[test]
 #[ignore = "requires a desktop with Yandex Music (Store) playing on the default output"]
 fn store_player() {
+    let seek_enabled = std::env::var("SMOOTH_TEST_YANDEX_SEEK").as_deref() == Ok("1");
+    if seek_enabled {
+        // Run the same popup handling as the shell during both seeks.
+        wins::watch(Arc::new(|_| {}));
+    }
     let (tx, rx) = channel();
     let player = media::start(
         Arc::new(move |t| {
@@ -30,14 +35,37 @@ fn store_player() {
             player.send(media::Cmd::Other).unwrap();
         }
     };
-    if std::env::var("SMOOTH_TEST_YANDEX_SEEK").as_deref() == Ok("1") {
-        assert!(track.duration > 45.0);
+    if seek_enabled {
+        assert!(track.duration > 45.0 && track.duration - track.position > 10.0, "use a track with at least ten seconds left");
         let target = if track.position > 20.0 { track.position - 10.0 } else { track.position + 10.0 };
-        player.send(media::Cmd::Seek(track.key, target)).unwrap();
-        let after = rx.recv_timeout(timeout).unwrap().unwrap();
-        assert_eq!(after.key, track.key);
-        eprintln!("Seek to {target}, clock now {}", after.position);
-        assert!((after.position - target).abs() < 2.0 + track.duration * 0.01);
+        let seek = |to: f64| {
+            player.send(media::Cmd::Seek(track.key, to)).unwrap();
+            let deadline = Instant::now() + timeout;
+            let read = || {
+                let t = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap().unwrap();
+                assert_eq!(t.key, track.key, "the song changed");
+                t
+            };
+            read();
+            // Reopen the test worker's card to discard its preview and read
+            // the actual XAML clock, even if the player is paused.
+            player.send(media::Cmd::Panel(false)).unwrap();
+            while read().can_seek {}
+            player.send(media::Cmd::Panel(true)).unwrap();
+            let actual = loop {
+                let t = read();
+                if t.can_seek && t.duration == track.duration {
+                    break t;
+                }
+            };
+            eprintln!("Seek to {to:.1}, player clock {:.1}", actual.position);
+            (actual.position - to).abs() <= 2.0
+        };
+        let reached = seek(target);
+        // A paused clock only exposes the whole second. Aim for its centre.
+        let back = if track.playing { track.now() } else { track.position + 0.5 };
+        assert!(seek(back), "restore the original playback position");
+        assert!(reached, "player did not reach the requested position");
     }
     player.send(media::Cmd::Panel(false)).unwrap();
     let closed = rx.recv_timeout(timeout).unwrap().unwrap();

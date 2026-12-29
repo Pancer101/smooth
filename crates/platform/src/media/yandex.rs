@@ -114,8 +114,8 @@ impl Reader {
     pub fn new() -> Option<Self> {
         unsafe {
             let ui: IUIAutomation2 = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
-            // Reading controls must not bring the player forward. Only a
-            // pointer gesture may need to activate its window.
+            // Reading controls must not bring the player forward. Only an
+            // explicit seek may need to activate its window.
             ui.SetAutoSetFocus(false).ok()?;
             ui.SetConnectionTimeout(400).ok()?;
             ui.SetTransactionTimeout(500).ok()?;
@@ -130,6 +130,10 @@ impl Reader {
 
     pub fn seeking(&self) -> bool {
         self.ready.is_some() || self.pending.is_some()
+    }
+
+    pub fn confirming_seek(&self) -> bool {
+        self.pending.is_some()
     }
 
     pub fn on_close(mut self, key: u64) -> Option<Self> {
@@ -220,7 +224,7 @@ impl Strip {
         unsafe {
             let cache = ui.CreateCacheRequest().ok()?;
             // One cross-process snapshot for the controls and range limits.
-            // The live bounding rectangle is still checked before a click.
+            // The live focus is checked separately before a seek.
             cache.AddPattern(UIA_RangeValuePatternId).ok()?;
             cache.AddPattern(UIA_InvokePatternId).ok()?;
             for property in [

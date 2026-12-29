@@ -517,6 +517,12 @@ impl App {
             }
         });
     }
+    pub fn over_music(&self) -> Option<isize> {
+        let (win, slot @ Slot::Bar(Island::Pill), _) = self.hover? else { return None };
+        let n = self.index(win)?;
+        (self.is_island(n, slot) && self.st.pill() == Pill::Media).then_some(self.screens[n].m.id)
+    }
+
     /// A panel that has grown out of an island takes its place, but is not the bar.
     fn is_island(&self, n: usize, slot: Slot) -> bool {
         matches!(slot, Slot::Bar(_)) && matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(_)))

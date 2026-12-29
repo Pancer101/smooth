@@ -361,7 +361,7 @@ thread_local! {
     static STATE: RefCell<(Machine, Option<Post<Key>>)> = RefCell::new((Machine::default(), None));
 }
 
-const OURS: usize = 0x534d_4f4f;
+pub(crate) const OURS: usize = 0x534d_4f4f;
 
 /// False if Windows did not take it.
 fn mask_key() -> bool {

@@ -168,25 +168,26 @@ window region. Smooth applies the empty region again after restoring the player 
 because resizing can replace the region. It verifies both the region and the frame before taking
 focus and restores the original rendering state once the player is back in place.
 For a minimised player, this preparation can begin on pointer down without
-taking focus. It expires after one second and never seeks on its own. On release, Smooth exposes
-just the target pixel, checks the song, duration and slider at that point, and clicks the percentage
-on the rail. A hover animation can change the rail's height without changing the target. If a
-transparent overlay covers the point, Smooth can raise the masked frame within its normal window
-group and must verify the hit again. If the point is still covered, Smooth hides the entire frame,
-requests focus and checks the song and slider again. Otherwise it skips the focus request, though
-Windows can still activate the player on click. Sending mouse input only queues the click.
-Smooth returns focus and restores the window state as soon as the thumb responds or after
-160 ms. A brief gap in the clock while the window minimises keeps the current preview.
+taking focus. It expires after one second and never seeks on its own. On release, Smooth
+checks the song and duration, activates the player and gives keyboard focus to the slider.
+The masked frame stays fully clipped. Smooth sets the range to the requested percentage and
+rechecks the track, slider value, keyboard focus and foreground window. A Right arrow press
+commits the position in this version of Yandex Music. Smooth skips the press if modifiers,
+arrow keys or mouse buttons are down. It sends no mouse or touch input and restores focus
+after giving XAML 60 ms to process the key.
 
-The slider's time label is a separate XAML popup. During the simulated click the window watcher
-can mask one small, non-activating popup created by the player's UI thread and owned by its frame.
-The mask stays until the popup hides, even if Smooth has already regained focus. The watcher can
-restore frame rendering and remove leftover regions after a crash.
+The slider's time label is a separate XAML popup. Restoring keyboard focus can show the old time
+before the slider moves. Smooth arms the window watcher before activating the player and keeps it
+armed across repeated checks of the slider. It identifies one small, non-activating popup created
+by the player's UI thread and owned by its frame. An empty region clips the digits but can leave
+the backdrop visible. Smooth queues a hide when the popup is created and repeats it if the same
+popup is shown. The region stays empty until the popup hides, even if Smooth has already regained
+focus. The watcher can restore frame rendering and remove leftover regions after a crash.
 
 The card keeps the requested time while the media worker checks the player's clock in the background.
-The worker skips superseded seeks in the queue and checks again immediately before sending a click.
+The worker skips superseded seeks in the queue and checks again immediately before sending the key.
 Other commands keep their order. A late clock update from an earlier click cannot overwrite
-the latest preview during confirmation. The rail rounds to whole percentages. If the clock continues
+the latest preview during confirmation. If the clock continues
 from the old position, Smooth can retry once. New user input or a change of focus cancels the retry.
 
 The heart invokes the player's own Like button. That button exposes no saved state, so Smooth reads
@@ -209,7 +210,8 @@ Use `smooth --render home-music music.png ru` for a saved track or `home-music-u
 With the Store player running,
 `cargo test -p smooth-platform --test yandex -- --ignored` checks the timeline, available controls and mixer
 without changing playback, volume or favourites. Setting `SMOOTH_TEST_YANDEX_SEEK=1` for this test
-also seeks by ten seconds and checks the player's clock.
+also seeks by ten seconds, checks the player's own clock after clearing the preview and seeks
+back to the original playback time.
 
 ## Keys
 
