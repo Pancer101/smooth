@@ -15,6 +15,7 @@ use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::Task;
 use smooth_core::usage::Plan;
+use smooth_motion::{Animated, Motion};
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
 use std::cell::RefCell;
@@ -435,10 +436,50 @@ pub enum StartImport {
     Failed,
 }
 
+/// Sample every section at the same instant for both measurement and all painted strips.
+pub struct IslandOptions {
+    slides: HashMap<Island, Animated>,
+    frame: Instant,
+}
+
+impl IslandOptions {
+    pub fn open(&self, island: Island) -> bool {
+        self.slides.get(&island).is_some_and(|s| s.target() == 1.0)
+    }
+
+    pub fn progress(&self, island: Island) -> f32 {
+        self.slides.get(&island).map_or(0.0, |s| s.value(self.frame).clamp(0.0, 1.0))
+    }
+
+    pub fn toggle(&mut self, island: Island, now: Instant, motion: Motion) {
+        let slide = self.slides.entry(island).or_insert_with(|| Animated::new(0.0));
+        slide.go(now, 1.0 - slide.target(), motion.feedback());
+        self.frame = now;
+    }
+
+    /// Return whether another frame is needed. A disabled island folds up too.
+    pub fn advance(&mut self, now: Instant, enabled: &[Island], motion: Motion) -> bool {
+        self.frame = now;
+        let mut moving = false;
+        self.slides.retain(|i, slide| {
+            if slide.target() != 0.0 && !enabled.contains(i) {
+                slide.go(now, 0.0, motion.feedback());
+            }
+            if motion.reduced {
+                slide.set(slide.target());
+            }
+            let active = !slide.settled(now);
+            moving |= active;
+            active || slide.target() != 0.0
+        });
+        moving
+    }
+}
+
 pub struct State {
     pub cfg: Config,
     /// Open sections on the Bar page, independent of the saved settings.
-    pub expanded_islands: HashSet<Island>,
+    pub island_options: IslandOptions,
     pub look: os::util::SystemLook,
     pub pal: Palette,
     /// Taken from the wallpaper.
@@ -566,7 +607,7 @@ impl State {
         State {
             pal: Palette::new(true, accent, cfg.look.tint),
             cfg,
-            expanded_islands: HashSet::new(),
+            island_options: IslandOptions { slides: HashMap::new(), frame: Instant::now() },
             look,
             accent,
             now,
@@ -885,6 +926,33 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn island_options_reverse_in_place_and_stop_when_motion_is_off() {
+        let frame = Instant::now();
+        let mut options = IslandOptions { slides: HashMap::new(), frame };
+        let enabled = [Island::Batteries, Island::Disk];
+        let motion = Motion::default();
+        options.toggle(Island::Batteries, frame, motion);
+        let midway = frame + Duration::from_millis(55);
+        assert!(options.advance(midway, &enabled, motion));
+        let position = options.progress(Island::Batteries);
+        assert!(position > 0.0 && position < 1.0);
+        options.toggle(Island::Batteries, midway, motion);
+        assert_eq!(options.progress(Island::Batteries), position);
+        assert!(!options.open(Island::Batteries));
+        options.toggle(Island::Disk, midway, motion);
+        assert!(options.advance(midway + Duration::from_millis(80), &enabled, motion));
+        assert!(options.progress(Island::Batteries) < position);
+        assert!(options.progress(Island::Disk) > position);
+        let still = Motion { reduced: true, ..motion };
+        assert!(!options.advance(midway + Duration::from_millis(90), &enabled, still));
+        assert_eq!(options.progress(Island::Disk), 1.0);
+        assert_eq!(options.progress(Island::Batteries), 0.0);
+        options.toggle(Island::Disk, midway + Duration::from_millis(100), still);
+        assert_eq!(options.progress(Island::Disk), 0.0);
+    }
+
     #[test]
     fn island_click_only_opens_the_requested_notification() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });

@@ -42,6 +42,7 @@ pub enum Tick {
     MediaReturn,
     Stats,
     Batteries,
+    IslandOptions,
     /// Something the pill shows has run out.
     Pill,
     /// Top notification island phase transition.
@@ -620,8 +621,20 @@ impl App {
         }
     }
 
+    pub fn advance_island_options(&mut self) {
+        let visible = self.panel() == Some(&What::Settings(Page::Bar));
+        let motion = Motion { reduced: !visible || self.motion.reduced, ..self.motion };
+        if self.st.island_options.advance(Instant::now(), &self.st.cfg.bar.order, motion) {
+            self.after(Tick::IslandOptions, 10);
+        }
+        if visible {
+            self.dirty |= topic::VIEW;
+        }
+    }
+
     fn tick(&mut self, t: Tick) {
         match t {
+            Tick::IslandOptions => self.advance_island_options(),
             Tick::StartGroup => self.arm_start_group(),
             Tick::Minute => {
                 self.st.now = util::local_now();
@@ -2732,7 +2745,7 @@ impl App {
             crate::search::pins_changed(&mut self.st);
         }
         if was.bar.order != now.bar.order {
-            self.st.expanded_islands.retain(|i| now.bar.order.contains(i));
+            self.advance_island_options();
         }
         if (was.bar.order != now.bar.order || was.bar.disk != now.bar.disk) && now.bar.order.contains(&Island::Disk) {
             self.later(Tick::Stats, 0);

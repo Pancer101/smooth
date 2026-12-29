@@ -121,6 +121,7 @@ impl Body {
         clip.SetSize(Vector2 { X: a.w, Y: a.h })?;
         clip.SetClip(&c.CreateInsetClip()?)?;
         let scroller = c.CreateContainerVisual()?;
+        scroller.SetSize(Vector2 { X: a.w, Y: total * k })?;
         clip.Children()?.InsertAtTop(&scroller)?;
         let hover = Frame::new(cx.gfx, (a.w, total * k), 0.0, cx.st.pal.glow)?;
         scroller.Children()?.InsertAtTop(&hover.visual)?;
@@ -167,7 +168,7 @@ impl Body {
                 let top = (y * k).round();
                 l.visual.SetOffset(Vector3 { X: 0.0, Y: top, Z: 0.0 })?;
                 if self.limit() > 0.0 {
-                    soft_edges(cx.gfx, l, &self.scroller.cast()?, top, self.area.h * k, self.total * k, 26.0 * k)?;
+                    soft_edges(cx.gfx, l, &self.scroller.cast()?, top, self.area.h * k, 26.0 * k)?;
                 }
                 kids.InsertAtBottom(&l.visual)?;
             }
@@ -272,6 +273,21 @@ impl Body {
     }
     fn limit(&self) -> f32 {
         (self.total - self.area.h).max(0.0)
+    }
+    /// Keep the strips and their edge fades while the list grows or shrinks in place.
+    fn resize(&mut self, total: f32, k: f32) -> Result<()> {
+        self.total = total;
+        let size = Vector2 { X: self.area.w * k, Y: total * k };
+        self.scroller.SetSize(size)?;
+        self.hover.visual.SetSize(size)?;
+        if let Some(f) = &self.focus {
+            f.visual.SetSize(size)?;
+        }
+        if self.scroll > self.limit() {
+            self.scroll = self.limit();
+            glide(&self.scroller, 0.0, -(self.scroll * k).round(), None)?;
+        }
+        self.mark(k, None)
     }
     /// Put the mark on the right edge where the scrolling has got to.
     fn mark(&self, k: f32, spring: Option<Spring>) -> Result<()> {
@@ -470,6 +486,11 @@ impl Page {
         self.sprites(cx, shift)?;
         match self.out.body {
             Some((area, total)) => {
+                if !swap && matches!(w, What::Settings(crate::state::Page::Bar)) {
+                    if let Some(b) = self.body.as_mut().filter(|b| b.area == area && b.total != total && b.limit() > 0.0 && total > area.h) {
+                        b.resize(total, k)?;
+                    }
+                }
                 if swap || self.body.as_ref().is_none_or(|b| b.area != area || b.total != total) {
                     let was = self.body.take();
                     let mut b = Body::new(cx, &self.root, area, total)?;

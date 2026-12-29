@@ -70,7 +70,17 @@ pub fn run(args: &[String]) -> Result<()> {
         let out = args.get(1).cloned().unwrap_or("out.png".into());
         let scroll = match name {
             "settings-motion" => 210.0,
-            "settings-islands" => 605.0,
+            "settings-islands" => {
+                // Render a specific frame of either direction with elapsed=<milliseconds> [collapse].
+                let elapsed = val("elapsed").and_then(|ms| ms.parse::<u32>().ok()).unwrap_or(1000);
+                let start = Instant::now();
+                if has("collapse") {
+                    st.island_options.toggle(Island::Batteries, start, smooth_motion::Motion { reduced: true, ..Default::default() });
+                }
+                st.island_options.toggle(Island::Batteries, start, Default::default());
+                st.island_options.advance(start + Duration::from_millis(elapsed.into()), &st.cfg.bar.order, Default::default());
+                605.0
+            }
             _ => 0.0,
         };
         // The first pass finds out which pictures are needed, and those may ask for others.
@@ -153,7 +163,6 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "settings-islands" => {
             st.cfg.bar.order.push(Island::Batteries);
-            st.expanded_islands.insert(Island::Batteries);
             What::Settings(Page::Bar)
         }
         "settings-motion" => {

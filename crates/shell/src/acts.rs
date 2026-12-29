@@ -587,10 +587,8 @@ impl App {
             }
             Act::Set(f) => self.set(|c| f(c)),
             Act::ToggleIslandOptions(island) => {
-                if !self.st.expanded_islands.insert(island) {
-                    self.st.expanded_islands.remove(&island);
-                }
-                self.dirty |= topic::VIEW;
+                self.st.island_options.toggle(island, Instant::now(), self.motion);
+                self.advance_island_options();
             }
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
