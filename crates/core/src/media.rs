@@ -60,6 +60,12 @@ pub fn seek_progress(duration: f64, target: f64, before: f64, after: f64, playin
     }
 }
 
+/// The rail grows vertically on hover. A change to its height is harmless
+/// while the same pixel still sits inside it at the same percentage.
+pub fn same_seek_point(start: (i32, i32), current: (i32, i32), y: i32, top: i32, bottom: i32) -> bool {
+    start == current && (top..bottom).contains(&y)
+}
+
 /// The Store player exposes a whole-second clock and no track ID. Two releases
 /// with the same metadata can be saved independently, so don't guess on a tie.
 pub fn saved<'a>(artist: &str, duration: f64, tracks: impl Iterator<Item = (&'a str, i64, bool)>) -> Option<bool> {
@@ -147,6 +153,17 @@ mod tests {
         for bad in ["", "1", "-1:12", "2:4", "1:60", "a:00", "1:01:00:00", "4294967295:00"] {
             assert_eq!(seconds(bad), None);
         }
+    }
+
+    #[test]
+    fn seeking_does_not_wait_for_the_hover_animation() {
+        let rail = (712, 1912);
+        assert!(same_seek_point(rail, rail, 921, 915, 927));
+        assert!(same_seek_point(rail, rail, 921, 915, 935));
+        assert!(!same_seek_point(rail, (714, 1914), 921, 915, 927));
+        assert!(!same_seek_point(rail, (712, 2012), 921, 915, 927));
+        assert!(!same_seek_point(rail, rail, 921, 922, 935));
+        assert!(!same_seek_point(rail, rail, 921, 909, 921));
     }
 
     #[test]

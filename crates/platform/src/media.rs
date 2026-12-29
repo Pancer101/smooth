@@ -38,6 +38,10 @@ pub struct Track {
     pub sources: usize,
 }
 impl Track {
+    pub fn needs_seek_preparation(&self) -> bool {
+        self.can_seek && self.app.eq_ignore_ascii_case(yandex::APP)
+    }
+
     pub fn now(&self) -> f64 {
         let p = self.position + if self.playing { self.at.elapsed().as_secs_f64() } else { 0.0 };
         if self.duration > 0.0 {
@@ -74,6 +78,7 @@ pub enum Cmd {
     Toggle,
     Next,
     Prev,
+    PrepareSeek(u64),
     Seek(u64, f64),
     Like(u64, Option<bool>),
     /// The full player is visible. Only then consult app-specific controls.
@@ -349,6 +354,8 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
             }
             let mut now = watch.as_ref().and_then(|w| read(&w.session, &song, all.len(), key, cmd).ok()).filter(|t| !t.title.is_empty());
             let mut poll = None;
+            let mut waiting = false;
+            let mut force = matches!(cmd, Cmd::Seek(..) | Cmd::Like(..));
             if let Some(track) = now.as_mut().filter(|t| t.app.eq_ignore_ascii_case(yandex::APP)) {
                 if panel && (track.playing || matches!(cmd, Cmd::Like(..) | Cmd::Seek(..))) {
                     poll = Some(Duration::from_secs(2));
@@ -358,22 +365,30 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                 }
                 if let Some(reader) = &mut reader {
                     if panel {
+                        force |= reader.seeking();
                         reader.update(track, cmd);
+                        waiting = reader.seeking();
                     } else if reader.confirming_like(key, false) {
                         // Finish a queued second click even if Home just closed.
                         // Keep the hidden card free of app-specific controls.
-                        reader.update(&mut track.clone(), Cmd::Changed);
+                        reader.update(&mut track.clone(), Cmd::Panel(false));
                     }
-                    if reader.confirming_like(key, panel) {
+                    if waiting {
+                        // Keep servicing new commands while the player's clock catches up.
+                        poll = Some(Duration::from_millis(60));
+                    } else if reader.confirming_like(key, panel) {
                         poll = Some(Duration::from_millis(100));
                     }
                 }
-            }
-            if !panel && poll.is_none() {
+                if !panel && poll.is_none() {
+                    reader = None;
+                }
+            } else {
                 reader = None;
             }
-            // Refused commands must replace the preview even if nothing changed.
-            if now != last || matches!(cmd, Cmd::Seek(..) | Cmd::Like(..)) {
+            // Hold the preview until confirmed. A refusal must replace it even
+            // when the clock hasn't moved since our last message.
+            if !waiting && (now != last || force) {
                 last = now.clone();
                 post(now);
             }

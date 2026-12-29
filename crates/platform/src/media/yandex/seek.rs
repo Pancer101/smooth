@@ -3,7 +3,7 @@
 //! frame. The position we report comes from the player's clock.
 use super::{Reader, Track, APP};
 use crate::{util, wins};
-use smooth_core::media::{seek_progress, SeekProgress};
+use smooth_core::media::{same_seek_point, seek_progress, SeekProgress};
 use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -40,6 +40,34 @@ fn frame(core: HWND) -> Option<HWND> {
     }
 }
 
+/// Start attaching a minimised CoreWindow while the button is still down.
+/// The region stays empty and Smooth keeps focus and pointer capture. Dropping
+/// this on cancellation or timeout restores the old state without a click.
+pub(super) struct Ready {
+    key: u64,
+    player: HWND,
+    mask: mask::Mask,
+    until: Instant,
+}
+
+impl Ready {
+    pub(super) fn start(core: HWND, key: u64) -> Option<Self> {
+        let player = frame(core)?;
+        unsafe {
+            if !IsIconic(player).as_bool() || wins::pid(GetForegroundWindow()) != std::process::id() {
+                return None;
+            }
+            let mask = mask::Mask::prepare(player, true).ok()??;
+            let _ = ShowWindow(player, SW_SHOWNOACTIVATE);
+            Some(Self { key, player, mask, until: Instant::now() + Duration::from_secs(1) })
+        }
+    }
+
+    pub(super) fn current(&self, key: u64) -> bool {
+        key == self.key && Instant::now() < self.until
+    }
+}
+
 struct Focus {
     player: HWND,
     previous: HWND,
@@ -48,14 +76,18 @@ struct Focus {
 }
 
 impl Focus {
-    fn borrow(player: HWND) -> Option<Self> {
+    fn borrow(player: HWND, ready: Option<Ready>) -> Option<Self> {
         unsafe {
             let previous = GetForegroundWindow();
             if previous.is_invalid() {
                 return None;
             }
             let minimized = IsIconic(player).as_bool();
-            let mask = mask::Mask::prepare(player, minimized).ok()?;
+            let mask = match ready {
+                Some(r) if r.player == player => Some(r.mask),
+                Some(_) => return None,
+                None => mask::Mask::prepare(player, minimized).ok()?,
+            };
             RETURN_TO.store(util::id(previous), Relaxed);
             if minimized {
                 let _ = ShowWindow(player, SW_RESTORE);
@@ -98,48 +130,57 @@ impl Drop for Focus {
     }
 }
 
-impl Reader {
-    pub(super) fn seek(&self, core: HWND, track: &mut Track, position: f64) {
-        let Some(player) = frame(core) else { return };
-        let origin = unsafe { GetForegroundWindow() };
-        for attempt in 0..2 {
-            let before = track.position;
-            let started = track.at;
-            if self.press_rail(core, player, track, position).is_none() {
-                return;
-            }
-            // SendInput success only means Windows queued the gesture. Check
-            // the elapsed-time label, not the thumb that optimistically moved.
-            let until = Instant::now() + Duration::from_millis(if attempt == 0 { 900 } else { 1500 });
-            let input = last_input();
-            let mut missed = false;
-            while Instant::now() < until {
-                sleep(Duration::from_millis(120));
-                let Some((pos, total)) = self.read(core, &track.title, &track.artist).and_then(|s| s.time) else { continue };
-                if total != track.duration {
-                    return;
-                }
-                (track.position, track.at) = (pos, Instant::now());
-                let elapsed = if track.playing { started.elapsed().as_secs_f64() } else { 0.0 };
-                match seek_progress(total, position, before, pos, elapsed) {
-                    SeekProgress::Reached | SeekProgress::MovedElsewhere => return,
-                    SeekProgress::Unchanged => missed = true,
-                }
-            }
-            // Never replay over a newer user action or after a focus change.
-            if !missed || input.is_none() || last_input() != input || unsafe { GetForegroundWindow() } != origin {
-                return;
-            }
-        }
+/// Clock checks run on the next media updates. A new command can replace this
+/// request immediately instead of waiting for the old clock to time out.
+pub(super) struct Pending {
+    key: u64,
+    duration: f64,
+    before: f64,
+    started: Instant,
+    target: f64,
+    until: Instant,
+    can_retry: bool,
+    origin: HWND,
+    input: Option<u32>,
+}
+
+impl Pending {
+    fn waiting_for_clock(&mut self, position: f64, elapsed: f64, now: Instant) -> bool {
+        let progress = seek_progress(self.duration, self.target, self.before, position, elapsed);
+        // After consecutive clicks the clock may still report the first
+        // target. Keep the latest preview, but never retry over a move.
+        self.can_retry &= progress == SeekProgress::Unchanged;
+        progress != SeekProgress::Reached && now < self.until
     }
 
-    fn press_rail(&self, core: HWND, player: HWND, track: &Track, position: f64) -> Option<()> {
-        let mut focus = Focus::borrow(player)?;
+    pub(super) fn check(mut self, reader: &Reader, core: HWND, track: &Track) -> Option<Self> {
+        if track.key != self.key || track.duration != self.duration {
+            return None;
+        }
+        let elapsed = if track.playing { self.started.elapsed().as_secs_f64() } else { 0.0 };
+        if self.waiting_for_clock(track.position, elapsed, Instant::now()) {
+            return Some(self);
+        }
+        if !self.can_retry || self.input.is_none() || last_input() != self.input || unsafe { GetForegroundWindow() } != self.origin {
+            return None;
+        }
+        reader.seek(core, track, self.target, true, None)
+    }
+}
+
+impl Reader {
+    pub(super) fn seek(&self, core: HWND, track: &Track, position: f64, retry: bool, ready: Option<Ready>) -> Option<Pending> {
+        let player = frame(core)?;
+        let mut focus = Focus::borrow(player, ready)?;
         let fraction = (position / track.duration).clamp(0.0, 1.0);
         let started = Instant::now();
         let deadline = started + Duration::from_millis(950);
+        let mut first = true;
         while Instant::now() < deadline {
-            sleep(Duration::from_millis(25));
+            if !first {
+                sleep(Duration::from_millis(8));
+            }
+            first = false;
             let front = unsafe { GetForegroundWindow() };
             if front != player {
                 if !front.is_invalid() && front != focus.previous {
@@ -151,7 +192,7 @@ impl Reader {
                 continue;
             }
             let Some(strip) = self.read(core, &track.title, &track.artist) else { continue };
-            let Some(slider) = strip.slider else { continue };
+            let Some((slider, range)) = strip.slider else { continue };
             if strip.time.map(|(_, total)| total) != Some(track.duration) {
                 return None;
             }
@@ -168,26 +209,45 @@ impl Reader {
                     return None;
                 }
                 focus.uncover(point);
-                // Both the XAML rail and the user's mouse can still be moving
-                // immediately after a tap. Let the input region settle first.
-                let input = last_input();
-                sleep(Duration::from_millis(35));
-                if last_input() != input && started.elapsed() < Duration::from_millis(600) {
-                    continue;
-                }
-                if slider.CurrentBoundingRectangle().ok() != Some(r) || WindowFromPoint(point) != core {
+                if WindowFromPoint(point) != core {
                     continue;
                 }
                 let Ok(hit) = self.ui.ElementFromPoint(point) else { continue };
                 if !self.ui.CompareElements(&slider, &hit).is_ok_and(|same| same.as_bool()) {
                     continue;
                 }
+                // The rail grows on hover. Its height can change without
+                // changing either the hit target or the requested percentage.
+                let now = slider.CurrentBoundingRectangle().ok()?;
+                if !same_seek_point((r.left, r.right), (now.left, now.right), point.y, now.top, now.bottom) {
+                    continue;
+                }
                 if !click(core, player, point) {
                     return None;
                 }
+                // The thumb acknowledges delivery. Only the player's clock
+                // can confirm the seek, after we've given back focus.
+                let release = Instant::now() + Duration::from_millis(160);
+                while Instant::now() < release {
+                    sleep(Duration::from_millis(8));
+                    if range.CurrentValue().is_ok_and(|v| (v - fraction * 100.0).abs() <= 1.0) {
+                        break;
+                    }
+                }
             }
-            sleep(Duration::from_millis(160));
-            return Some(());
+            let origin = focus.previous;
+            drop(focus);
+            return Some(Pending {
+                key: track.key,
+                duration: track.duration,
+                before: track.position,
+                started: track.at,
+                target: position,
+                until: Instant::now() + Duration::from_millis(if retry { 1500 } else { 1100 }),
+                can_retry: !retry,
+                origin,
+                input: last_input(),
+            });
         }
         None
     }
@@ -215,5 +275,38 @@ fn click(core: HWND, player: HWND, point: POINT) -> bool {
         // already moved away from the card. Keep restoration in the same batch.
         let input = [at(point, MOUSE_EVENT_FLAGS(0)), at(point, MOUSEEVENTF_LEFTDOWN), at(point, MOUSEEVENTF_LEFTUP), at(old, MOUSE_EVENT_FLAGS(0))];
         GetForegroundWindow() == player && WindowFromPoint(point) == core && SendInput(&input, size_of::<INPUT>() as i32) == input.len() as u32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pending(now: Instant) -> Pending {
+        Pending { key: 1, duration: 172., before: 45., started: now, target: 50., until: now + Duration::from_millis(1100), can_retry: true, origin: HWND::default(), input: Some(1) }
+    }
+
+    #[test]
+    fn late_clock_from_the_first_click_does_not_replace_the_second_preview() {
+        let now = Instant::now();
+        let mut seek = pending(now);
+        assert!(seek.waiting_for_clock(45., 0.2, now + Duration::from_millis(200)));
+        assert!(seek.waiting_for_clock(34., 0.5, now + Duration::from_millis(500)));
+        assert!(!seek.can_retry);
+        assert!(!seek.waiting_for_clock(50., 0.95, now + Duration::from_millis(950)));
+        assert!(!seek.can_retry);
+    }
+
+    #[test]
+    fn only_a_missed_click_can_retry_after_the_deadline() {
+        let now = Instant::now();
+        let mut seek = pending(now);
+        assert!(!seek.waiting_for_clock(50., 0.2, now + Duration::from_millis(200)));
+        assert!(!seek.can_retry);
+        for (position, retry) in [(46., true), (34., false), (50., false)] {
+            let mut seek = pending(now);
+            assert!(!seek.waiting_for_clock(position, 1.1, seek.until));
+            assert_eq!(seek.can_retry, retry);
+        }
     }
 }

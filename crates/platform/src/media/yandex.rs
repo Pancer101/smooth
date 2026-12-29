@@ -72,12 +72,14 @@ fn window() -> Option<HWND> {
 pub(super) struct Reader {
     ui: IUIAutomation2,
     likes: Likes,
+    ready: Option<seek::Ready>,
+    pending: Option<seek::Pending>,
 }
 
 #[derive(Default)]
 struct Controls {
     time: Option<(f64, f64)>,
-    slider: Option<IUIAutomationElement>,
+    slider: Option<(IUIAutomationElement, IUIAutomationRangeValuePattern)>,
     like: Option<IUIAutomationInvokePattern>,
 }
 
@@ -87,7 +89,7 @@ impl Reader {
             let ui: IUIAutomation2 = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
             ui.SetConnectionTimeout(400).ok()?;
             ui.SetTransactionTimeout(500).ok()?;
-            Some(Self { ui, likes: Likes::default() })
+            Some(Self { ui, likes: Likes::default(), ready: None, pending: None })
         }
     }
 
@@ -95,16 +97,32 @@ impl Reader {
         (panel || self.likes.queued()) && self.likes.pending(key, Instant::now())
     }
 
+    pub fn seeking(&self) -> bool {
+        self.ready.is_some() || self.pending.is_some()
+    }
+
     pub fn update(&mut self, track: &mut Track, cmd: Cmd) {
+        let pending = self.pending.take();
+        let ready = self.ready.take().filter(|r| r.current(track.key));
+        if ready.is_some() && matches!(cmd, Cmd::Changed | Cmd::Players | Cmd::Sessions | Cmd::Song) {
+            self.ready = ready;
+            return;
+        }
         let Some(core) = window() else { return };
         let Some(controls) = self.read(core, &track.title, &track.artist) else { return };
         if !track.can_seek {
             if let Some((pos, total)) = controls.time {
                 (track.position, track.duration, track.at) = (pos, total, Instant::now());
                 track.can_seek = controls.slider.is_some();
-                if let Cmd::Seek(key, position) = cmd {
-                    if key == track.key && track.can_seek && position.is_finite() {
-                        self.seek(core, track, position);
+                if track.can_seek {
+                    match cmd {
+                        Cmd::PrepareSeek(key) if key == track.key => self.ready = seek::Ready::start(core, key),
+                        Cmd::Seek(key, position) if key == track.key && position.is_finite() => self.pending = self.seek(core, track, position, false, ready),
+                        Cmd::Changed | Cmd::Players | Cmd::Song | Cmd::Sessions => self.pending = pending.and_then(|p| p.check(self, core, track)),
+                        _ => {}
+                    }
+                    if self.seeking() {
+                        return;
                     }
                 }
             }
@@ -147,7 +165,7 @@ impl Reader {
                     "Slider" if item.CachedIsEnabled().ok()?.as_bool() => {
                         if let Ok(range) = item.GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId) {
                             if range.CurrentMinimum().ok() == Some(0.0) && range.CurrentMaximum().ok() == Some(100.0) && range.CurrentIsReadOnly().is_ok_and(|r| !r.as_bool()) {
-                                out.slider = Some(item);
+                                out.slider = Some((item, range));
                             }
                         }
                     }

@@ -482,6 +482,11 @@ impl App {
             (Act::Slide(s), Button::Left) => {
                 let thick = spot.r.h > 26.0;
                 self.slide(s, r, thick, x);
+                if let Slide::Seek(key) = s {
+                    if self.st.track.as_ref().is_some_and(|t| t.key == *key && t.needs_seek_preparation()) {
+                        let _ = self.to.media.send(smooth_platform::media::Cmd::PrepareSeek(*key));
+                    }
+                }
                 Grab::Slide(s.clone(), r, thick)
             }
             (Act::Field(f), Button::Left) => {

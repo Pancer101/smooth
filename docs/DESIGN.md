@@ -160,12 +160,18 @@ Players that publish a duration without allowing seeks get a read-only progress 
 
 The Store edition of Yandex Music 4.54 reports zero for every timestamp. While its card is visible,
 `platform/media/yandex.rs` reads the playback strip through UI Automation and checks the title and artist
-against the selected session. Setting the slider value moves its thumb without seeking. On release,
+against the selected session. Setting the slider value moves its thumb without seeking.
 Smooth temporarily gives a minimised or covered player an empty window region and suppresses its
-restore animation. It exposes just the target pixel, checks the song, duration and slider at that
-point, and clicks the percentage on the rail. It restores the pointer, focus and window state before
-removing the region. The watcher can remove a leftover region after a crash. Smooth reads the player's
-clock to confirm the new time. The rail rounds to whole percentages. If the clock continues
+restore animation. For a minimised player, this preparation can begin on pointer down without
+taking focus. It expires after one second and never seeks on its own. On release, Smooth exposes
+just the target pixel, checks the song, duration and slider at that point, and clicks the percentage
+on the rail. A hover animation can change the rail's height without changing the target. Smooth
+returns focus and restores the window state once the thumb responds or after a short timeout.
+The watcher can remove a leftover region after a crash.
+
+The card keeps the requested time while the media worker checks the player's clock in the background.
+New commands can interrupt those checks. A late clock update from an earlier click cannot overwrite
+the latest preview during confirmation. The rail rounds to whole percentages. If the clock continues
 from the old position, Smooth can retry once. New user input or a change of focus cancels the retry.
 
 The heart invokes the player's own Like button. That button exposes no saved state, so Smooth reads
