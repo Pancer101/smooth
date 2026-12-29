@@ -127,7 +127,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             use smooth_core::bluetooth::DeviceKind::*;
             st.batteries = [("MCHOSE A7 V2 Ultra+", Mouse, 68, false), ("MX Keys Mini", Keyboard, 19, false), ("MCHOSE X9", Headphones, 85, true), ("DualSense", Gamepad, 45, false)]
                 .into_iter()
-                .map(|(name, kind, percent, charging)| Battery { name: name.into(), kind, percent, charging, approximate: kind == Gamepad })
+                .map(|(name, kind, percent, charging)| Battery { name: name.into(), kind, container: 0, percent, charging, approximate: kind == Gamepad })
                 .collect();
             if name == "batteries-empty" {
                 st.batteries.clear();

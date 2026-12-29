@@ -1,4 +1,7 @@
 //! Peripheral batteries. Run on a worker: a receiver can take a moment to answer.
+mod settings;
+pub use settings::open_settings;
+
 use smooth_core::batteries::{self, Battery};
 use smooth_core::bluetooth::DeviceKind;
 use std::time::{Duration, Instant};
@@ -18,7 +21,7 @@ pub fn read() -> Vec<Battery> {
     for d in crate::net::paired().into_iter().filter(|d| d.connected) {
         if let Some(percent) = d.battery {
             seen.insert(d.container);
-            found.push(Battery { name: d.name, kind: d.kind, percent, charging: false, approximate: false });
+            found.push(Battery { name: d.name, kind: d.kind, container: d.container, percent, charging: false, approximate: false });
         }
     }
 
@@ -32,7 +35,7 @@ pub fn read() -> Vec<Battery> {
             if container != 0 && seen.contains(&container) {
                 continue;
             }
-            if let Some(b) = from_hid(&d) {
+            if let Some(b) = from_hid(&d, container) {
                 seen.insert(container);
                 found.push(b);
             }
@@ -62,7 +65,7 @@ fn controller(d: RawGameController) -> Option<Battery> {
     let full = report.FullChargeCapacityInMilliwattHours().ok()?.Value().ok()?;
     let left = report.RemainingCapacityInMilliwattHours().ok()?.Value().ok()?;
     let percent = batteries::percent(left.into(), 0, full)?;
-    Some(Battery { name: d.DisplayName().ok()?.to_string(), kind: DeviceKind::Gamepad, percent, charging: status == BatteryStatus::Charging, approximate: full < 100 })
+    Some(Battery { name: d.DisplayName().ok()?.to_string(), kind: DeviceKind::Gamepad, container: 0, percent, charging: status == BatteryStatus::Charging, approximate: full < 100 })
 }
 
 fn open(path: &HSTRING, access: u32) -> Option<Owned<HANDLE>> {
@@ -78,7 +81,7 @@ impl Drop for Description {
     }
 }
 
-fn from_hid(d: &DeviceInformation) -> Option<Battery> {
+fn from_hid(d: &DeviceInformation, container: u128) -> Option<Battery> {
     let path = d.Id().ok()?;
     let h = open(&path, 0)?;
     let mut attr = HIDD_ATTRIBUTES { Size: size_of::<HIDD_ATTRIBUTES>() as u32, ..Default::default() };
@@ -121,7 +124,7 @@ fn from_hid(d: &DeviceInformation) -> Option<Battery> {
     };
     let mut name = [0u16; 128];
     let name = if unsafe { HidD_GetProductString(*h, name.as_mut_ptr().cast(), size_of_val(&name) as u32) } { crate::util::text(&name) } else { d.Name().ok()?.to_string() };
-    (!name.is_empty()).then_some(Battery { name, kind, percent, charging, approximate })
+    (!name.is_empty()).then_some(Battery { name, kind, container, percent, charging, approximate })
 }
 
 /// Ask only collections declaring Battery Strength or Relative State of Charge.

@@ -775,6 +775,8 @@ pub fn body(ui: &mut Ui, w: &What) {
             let icon = r.cut_left(28.0);
             ui.p.icon(device_glyph(b.kind), icon, 20.0, c.text);
             r.cut_left(11.0);
+            ui.p.icon(g::RIGHT, r.cut_right(12.0), 11.0, c.dim);
+            r.cut_right(10.0);
             let mut line = rect(r.x, r.y + 8.0, r.w, 22.0);
             let level = b.level();
             let number = line.cut_right(ui.p.measure(&level, 14.0, 600) + 4.0);
@@ -789,6 +791,9 @@ pub fn body(ui: &mut Ui, w: &What) {
             if b.percent > 0 {
                 ui.p.fill(rect(track.x, track.y, (track.w * b.percent as f32 / 100.0).max(5.0), track.h), 2.5, col);
             }
+            let spot = ui.spot(row, &b.name, 16.0, Act::DeviceSettings(b.kind, b.container));
+            spot.detail = if b.charging { format!("{level}, {}", tr("Charging")) } else { level };
+            spot.tip = Some(tr("Open settings").into());
         }
         return;
     }

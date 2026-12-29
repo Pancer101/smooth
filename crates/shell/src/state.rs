@@ -268,6 +268,7 @@ pub enum Act {
     Wifi(bool),
     RefreshWifi,
     RefreshBatteries,
+    DeviceSettings(smooth_core::bluetooth::DeviceKind, u128),
     Bluetooth(bool),
     Connect(String, bool),
     Disconnect,

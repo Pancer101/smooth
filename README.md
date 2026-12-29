@@ -115,7 +115,9 @@ whether each shows all open apps or only those with a window on that screen.
 Turn on *Settings → Bar → Islands → Show desktop* for a button in the corner that works like <kbd>Win</kbd>+<kbd>D</kbd>.
 
 Turn on *Settings → Bar → Islands → Device batteries* to see the charge of connected peripherals.
-Click the island for names, percentages and a refresh button. With more than three devices the bar shows the
+Click the island for names, percentages and a refresh button. Click a device to open its Windows
+properties. Headphones and speakers open their sound output settings. If Windows supplies no
+device ID, Smooth opens the corresponding settings page. With more than three devices the bar shows the
 three lowest levels. An ≈ marks an estimate. Devices that supply no reading are left out.
 Smooth reads Bluetooth and game controller levels from Windows, standard HID battery reports and selected
 USB receivers, including the MCHOSE X9 over 2.4 GHz. The receiver can stay plugged in while the

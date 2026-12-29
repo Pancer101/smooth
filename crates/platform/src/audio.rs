@@ -137,6 +137,28 @@ impl IAudioSessionEvents_Impl for Listener_Impl {
 fn enumerator() -> Result<IMMDeviceEnumerator> {
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
 }
+
+/// A headset has a microphone and sometimes several outputs. Prefer its active default output.
+pub(crate) fn output_for_container(container: GUID) -> Result<Option<String>> {
+    use windows::Win32::Storage::EnhancedStorage::PKEY_Devices_ContainerId;
+    use windows::Win32::System::Com::StructuredStorage::PropVariantToGUID;
+    unsafe {
+        let e = enumerator()?;
+        let default = e.GetDefaultAudioEndpoint(eRender, eMultimedia).and_then(|d| d.GetId()).map(take).ok();
+        let outputs = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        let endpoints = (0..outputs.GetCount()?).filter_map(|i| {
+            let d = outputs.Item(i).ok()?;
+            let value = d.OpenPropertyStore(STGM_READ).ok()?.GetValue(&PKEY_Devices_ContainerId).ok()?;
+            Some((PropVariantToGUID(&value).ok()?, take(d.GetId().ok()?)))
+        });
+        Ok(select_output(container, default.as_deref(), endpoints))
+    }
+}
+
+fn select_output(container: GUID, default: Option<&str>, endpoints: impl Iterator<Item = (GUID, String)>) -> Option<String> {
+    endpoints.filter(|(id, _)| *id == container && *id != GUID::zeroed()).min_by_key(|(_, endpoint)| Some(endpoint.as_str()) != default).map(|(_, endpoint)| endpoint)
+}
+
 fn devices(e: &IMMDeviceEnumerator) -> Result<Vec<Device>> {
     unsafe {
         let c = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
@@ -551,6 +573,17 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn device_settings_only_use_outputs_of_the_selected_device() {
+        let (a, b) = (GUID::from_u128(1), GUID::from_u128(2));
+        let outputs = || [(a, "stereo".into()), (b, "speakers".into()), (a, "chat".into()), (GUID::zeroed(), "unknown".into())].into_iter();
+        assert_eq!(select_output(a, Some("chat"), outputs()).as_deref(), Some("chat"));
+        assert_eq!(select_output(a, Some("speakers"), outputs()).as_deref(), Some("stereo"));
+        assert_eq!(select_output(b, None, outputs()).as_deref(), Some("speakers"));
+        assert_eq!(select_output(GUID::zeroed(), None, outputs()), None);
+        assert_eq!(select_output(GUID::from_u128(3), Some("chat"), outputs()), None);
+    }
+
     #[test]
     fn a_tone_lights_up_its_band() {
         for (hz, band) in [(90.0, 0), (250.0, 1), (700.0, 2), (2000.0, 3), (6000.0, 4)] {

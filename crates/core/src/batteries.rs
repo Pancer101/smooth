@@ -5,6 +5,8 @@ use crate::bluetooth::DeviceKind;
 pub struct Battery {
     pub name: String,
     pub kind: DeviceKind,
+    /// Windows groups the interfaces of one physical device under this ID. Zero if unavailable.
+    pub container: u128,
     pub percent: u8,
     pub charging: bool,
     /// Some controllers report only a range.
@@ -95,7 +97,7 @@ mod tests {
 
     #[test]
     fn lowest_three_in_panel_order() {
-        let all = [60, 90, 0, 100, 25].map(|percent| Battery { name: String::new(), kind: DeviceKind::Other, percent, charging: false, approximate: false });
+        let all = [60, 90, 0, 100, 25].map(|percent| Battery { name: String::new(), kind: DeviceKind::Other, container: 0, percent, charging: false, approximate: false });
         assert!(on_bar(&[]).is_empty());
         assert_eq!(on_bar(&all[..2]), [&all[0], &all[1]]);
         assert_eq!(on_bar(&all), [&all[0], &all[2], &all[4]]);

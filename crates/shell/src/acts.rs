@@ -484,6 +484,11 @@ impl App {
             }
             Act::RefreshWifi => self.after(Tick::Rescan, 0),
             Act::RefreshBatteries => self.after(Tick::Batteries, 0),
+            Act::DeviceSettings(kind, container) => {
+                self.expect();
+                self.close(false);
+                smooth_platform::batteries::open_settings(kind, container);
+            }
             Act::Bluetooth(on) => {
                 self.st.net.bluetooth = Some(on);
                 let _ = self.to.net.send(net::Cmd::BluetoothPower(on));

@@ -99,8 +99,8 @@ pub fn devices(paired: Vec<Paired>, levels: &[Level]) -> Vec<Bluetooth> {
         i += 1;
     }
     for (d, ways) in &mut all {
-        let numbers = || ways.iter().map(|p| p.container).filter(|n| *n != 0);
-        d.container = numbers().next().unwrap_or(0);
+        // Settings should target the connected transport when the two have different IDs.
+        d.container = ways.iter().filter(|p| p.container != 0).min_by_key(|p| !p.connected).map_or(0, |p| p.container);
     }
     for l in levels.iter().filter(|l| l.percent <= 100) {
         let here = |(_, ways): &(Bluetooth, Vec<Paired>)| ways.iter().any(|p| l.container != 0 && p.container == l.container);
@@ -152,6 +152,15 @@ mod tests {
         assert_eq!(v, [("Buds".into(), true, None), ("Pen".into(), true, None)]);
         let two = found(vec![paired("Pad", 1, false, true), paired("Pad", 2, false, true)], &[level("Pad", 2, 40), level("Pad", 1, 90)]);
         assert_eq!(two, [("Pad".into(), true, Some(90)), ("Pad".into(), true, Some(40))], "two of the same model");
+    }
+    #[test]
+    fn settings_follow_the_connected_transport_even_if_the_other_reports_the_battery() {
+        let ways = [paired("Buds", 3, false, false), paired("Buds", 7, true, true)];
+        for order in [[0, 1], [1, 0]] {
+            let found = devices(order.map(|i| ways[i].clone()).into(), &[level("Buds", 3, 62)]);
+            assert_eq!(found.len(), 1);
+            assert_eq!((found[0].container, found[0].battery), (7, Some(62)));
+        }
     }
     #[test]
     fn two_devices_with_the_same_name_keep_their_own_pairings() {

@@ -1106,7 +1106,7 @@ mod tests {
         st.batteries = ["A", "B", "C", "D"]
             .into_iter()
             .zip([10, 0, 100, 25])
-            .map(|(name, percent)| Battery { name: name.into(), kind: DeviceKind::Mouse, percent, charging: percent == 0, approximate: false })
+            .map(|(name, percent)| Battery { name: name.into(), kind: DeviceKind::Mouse, container: 0, percent, charging: percent == 0, approximate: false })
             .collect();
         let description = detail(&st, Island::Batteries);
         for b in &st.batteries {
