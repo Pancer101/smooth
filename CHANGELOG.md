@@ -3,6 +3,35 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.7.2
+
+The Pancer101 fork now includes the changes from Smooth 0.7.1. You can place the bar on either side of the screen and search for settings. Notifications appear in the pill as soon as they arrive.
+
+### Telegram and Windows notifications
+
+- Turn on **Settings → Notifications → Telegram Desktop** to see Telegram's own pop-ups in Smooth. Windows reads the preview text on your device. Smooth hides the original once it queues the preview. Click the preview to open Telegram.
+- Press **Win+N** to review messages. Turn on **Notification island** to see new alerts at the top of the screen and choose which screen to use.
+- When the pill or island shows notifications, Smooth now hides duplicate Windows banners by default. It keeps your previous choice. Calls, alarms and reminders keep their Windows controls.
+
+### Games and Start
+
+- The Wall, Spotlight and Carousel views open next to the bar again. With the bar at the bottom, game cards slide up from the bottom of the screen.
+- In **Settings → Start and search**, expand **Show pinned apps** to import your Windows pins. **Undo import** now works after restarting Smooth, until you edit your pins. Folders with a single shortcut keep their names.
+
+### On the bar
+
+- The **AI limits** island counts pending approvals, questions and unread results separately. Click a count to see the tasks. Smooth keeps tracking a Codex task when you resume its chat.
+- **Device batteries** shows battery levels for supported devices connected by Bluetooth or a USB receiver, including the MCHOSE X9 over 2.4 GHz.
+- Hover over a player on the bar to control playback from its window preview. In the Microsoft Store edition of Yandex Music, you can also seek within a track and change your favourites.
+
+### Download
+
+For Windows 11 x64, download **smooth.exe**. For Windows on Arm, choose **smooth-arm64.exe**. You can also update from an earlier release of this fork.
+
+Run `smooth.exe --try` to keep the Windows taskbar and original notification banners visible while you try Smooth. **SHA256SUMS.txt** contains the checksums for the downloads.
+
+Thanks to the creator and contributors of [Smooth](https://github.com/fursonek/smooth) and everyone who tested this fork.
+
 ## 0.7.1
 
 ### Fixed
