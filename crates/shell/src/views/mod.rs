@@ -1,6 +1,7 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
 pub mod bar;
 pub mod clips;
+pub mod folders;
 pub mod games;
 pub mod home;
 pub mod island;
@@ -55,6 +56,8 @@ pub mod topic {
     pub const KEYBOARD: u32 = 1 << 28;
     /// Another second on the clock of the bar.
     pub const SECOND: u32 = 1 << 29;
+    pub const BATTERIES: u32 = POWER;
+    pub const AGENTS: u32 = 1 << 31;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -74,7 +77,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Update => tr("New version").into(),
         What::Quick(_) => tr("Quick settings").into(),
         What::Weather => tr("Weather").into(),
-        What::Windows(id) => st.app_name(id),
+        What::Windows(id) | What::Folder(id, _) => st.app_name(id),
         What::Carried(w) => st.wins.iter().find(|x| x.hwnd == *w).map_or(String::new(), |x| x.title.clone()),
         What::Settings(_) => tr("Settings").into(),
         What::Welcome(_) => smooth_core::APP.into(),
@@ -107,8 +110,10 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Gpu) => GPU,
         What::Island(I::Disk) => DISKS,
         What::Island(I::Network) => TRAFFIC,
+        What::Island(I::Batteries) | What::Widget(I::Batteries) => BATTERIES,
         What::Widget(I::Memory | I::Cpu | I::Gpu | I::Disk | I::Network) => STATS | ICONS,
-        What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
+        What::Island(I::Ai) => LIMITS | AGENTS | CLOCK,
+        What::Widget(I::Ai) => LIMITS | NOTES | AGENTS | ICONS | CLOCK | VIEW,
         What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
@@ -125,6 +130,7 @@ pub fn topics(w: &What) -> u32 {
         What::Quick(_) => SOUND | NET | POWER | PRIVACY | TRAY | ICONS | VIEW | EDIT | TIMER,
         What::Weather => WEATHER | VIEW,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
+        What::Folder(..) => VIEW | ICONS,
         What::Carried(_) => APPS | ICONS,
         What::Menu(Menu::Keyboard) => VIEW | KEYBOARD,
         What::Menu(Menu::Desktops) => VIEW | APPS,
@@ -192,6 +198,7 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
         What::Island(i) => (format!("{i:?}"), String::new()),
         What::Note => (st.toast.as_ref().map_or(String::new(), |t| format!("note{}{}", t.note.id, t.note.title)), String::new()),
         What::Home => ("home".into(), format!("{:?}", st.tab)),
+        What::Widget(I::Ai) => ("ai".into(), format!("{:?}", st.ai_tab)),
         What::Player => ("player".into(), (st.tab == Tab::Lyrics).to_string()),
         What::Clips => (format!("clips{}", st.peek), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
@@ -225,6 +232,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Quick(q) => quick::size(st, ctx, *q),
         What::Widget(_) | What::Weather | What::Windows(_) => widgets::size(st, ctx, w),
         What::Carried(_) => widgets::PREVIEW,
+        What::Folder(_, v) => folders::size(st, ctx, *v),
         What::Menu(m) => menu::size(st, sh, ctx, m),
         What::Note => note::size(st, sh),
         What::Tip(t) => (sh.measure(t, 12.5, 400, None).0.min(640.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0),
@@ -245,7 +253,7 @@ fn swatch(t: &str) -> Option<smooth_core::color::Color> {
 
 /// Whether it stands on the desktop by itself, without glass around it.
 pub fn bare(st: &State, w: &What) -> bool {
-    *w == What::Games && st.cfg.games.look == smooth_core::config::GamesLook::Carousel
+    matches!(w, What::Folder(_, smooth_core::folders::View::Fan { .. })) || (*w == What::Games && st.cfg.games.look == smooth_core::config::GamesLook::Carousel)
 }
 
 /// Corner radius of glass of that size.
@@ -279,6 +287,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Switcher => switcher::draw(ui),
         What::Quick(q) => quick::draw(ui, *q),
         What::Widget(_) | What::Weather | What::Windows(_) | What::Carried(_) => widgets::draw(ui, w),
+        What::Folder(path, v) => folders::draw(ui, path, *v),
         What::Menu(m) => menu::draw(ui, m),
         What::Note => note::draw(ui),
         What::Tip(t) => {
@@ -301,6 +310,7 @@ pub use home::{crowded_out, day, day_row};
 pub fn body(ui: &mut Ui, w: &What) {
     match w {
         What::Home | What::Player => home::body(ui),
+        What::Folder(..) => folders::body(ui),
         What::Start => start::body(ui),
         What::StartFolder(_) => start::folder_body(ui),
         What::Games => games::body(ui),
@@ -318,6 +328,22 @@ pub fn body(ui: &mut Ui, w: &What) {
 mod tests {
     use super::*;
     #[test]
+    fn only_folder_fans_and_the_games_carousel_hide_the_background() {
+        use smooth_core::{config::GamesLook, folders::View};
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let folder = |view| What::Folder("Games".into(), view);
+        st.cfg.games.look = GamesLook::Wall;
+        assert!(bare(&st, &folder(View::Fan { icons_left: true })));
+        assert!(!bare(&st, &What::Games));
+        st.cfg.games.look = GamesLook::Carousel;
+        assert!(bare(&st, &What::Games));
+        assert!(bare(&st, &folder(View::Fan { icons_left: false })));
+        assert!(!bare(&st, &folder(View::Grid)));
+        assert!(!bare(&st, &What::Start));
+    }
+
+    #[test]
     fn only_the_list_changes_under_the_same_chrome() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
@@ -325,6 +351,13 @@ mod tests {
         st.tab = Tab::Todo;
         let todo = key(&st, &What::Home, 0);
         assert_eq!(change(&home, &todo), Change::Content);
+        let ai = What::Widget(smooth_core::config::Island::Ai);
+        let limits = key(&st, &ai, 0);
+        st.ai_tab = AiTab::Agents;
+        let agents = key(&st, &ai, 0);
+        assert_eq!(change(&limits, &agents), Change::Content);
+        st.ai_tab = AiTab::Notes;
+        assert_eq!(change(&agents, &key(&st, &ai, 0)), Change::Content);
         st.month = true;
         assert_eq!(change(&todo, &key(&st, &What::Home, 0)), Change::InPlace);
         assert_eq!(change(&key(&st, &What::Settings(Page::General), 0), &key(&st, &What::Settings(Page::Look), 0)), Change::Content);

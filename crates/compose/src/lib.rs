@@ -8,6 +8,7 @@ pub mod parts;
 pub mod play;
 pub mod reading;
 pub mod thumbs;
+pub mod window_fx;
 
 pub use gfx::{Gfx, Layer};
 pub use glass::{Backdrop, Glass, GlassStyle, Shape};

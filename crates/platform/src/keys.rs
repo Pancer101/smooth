@@ -12,6 +12,10 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Key {
+    /// Observe Alt+F4 without consuming the keystroke.
+    Closing(isize),
+    CloseButton(isize, bool),
+    MinimiseButton(isize, bool),
     /// The Windows key on its own.
     Win,
     /// Win+1…9, counted from 0; with Shift: a new window.
@@ -207,6 +211,12 @@ impl Machine {
                 self.down[VK_LWIN.0 as usize] = false;
                 self.down[VK_RWIN.0 as usize] = false;
             }
+        }
+        // The same, and Win is the first key afterwards: it is being pressed anew. Only where Windows knew of the last press.
+        if win && self.win && !self.hidden && self.win_async && !h.win && now.wrapping_sub(self.win_at) >= 1000 {
+            (self.win, self.win_async, self.used) = (false, false, false);
+            self.down[VK_LWIN.0 as usize] = false;
+            self.down[VK_RWIN.0 as usize] = false;
         }
         self.alt &= h.alt;
         // After a quick press Windows may hear of Shift only later than we do.
@@ -462,7 +472,7 @@ fn mask_key() -> bool {
     taken
 }
 
-fn press(v: VIRTUAL_KEY, up: bool) -> INPUT {
+pub(crate) fn press(v: VIRTUAL_KEY, up: bool) -> INPUT {
     let mut flags = if up { KEYEVENTF_KEYUP } else { Default::default() };
     if matches!(v, VK_LEFT | VK_RIGHT | VK_LWIN) {
         // Without this the arrows are those of the number pad.
@@ -612,6 +622,13 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 if language > 0 && may_change_language(vk, down, h, language > 1) {
                     STATE.with_borrow(|(_, post)| post.iter().for_each(|p| p(Key::Language)));
                 }
+                if down && vk == VK_F4.0 && h.alt && !on.switching && crate::wins::CLOSING.load(Relaxed) {
+                    STATE.with_borrow(|(_, post)| {
+                        if let Some(p) = post {
+                            p(Key::Closing(crate::wins::foreground()));
+                        }
+                    });
+                }
                 let probe = STATE.with_borrow_mut(|(m, post)| {
                     m.agree(vk, h, k.time);
                     if on.switching && !m.alt && !h.alt {
@@ -659,9 +676,54 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     }
 }
 
-/// Install the hook. Does nothing if it is already there. If Windows refuses, the next call tries again.
+// Some client-drawn caption buttons never take mouse capture. Observe the
+// down/up pair as well, without waiting on the app or eating any input.
+thread_local! {
+    static CAPTION_PRESS: std::cell::Cell<Option<(isize,crate::wins::CaptionButton)>> = const {std::cell::Cell::new(None)};
+}
+const REFRESH_MOUSE: u32 = WM_APP + 34;
+
+fn watch_captions() -> bool {
+    crate::wins::CLOSING.load(Relaxed) || crate::wins::CAPTIONS.load(Relaxed)
+}
+
+unsafe extern "system" fn caption_button(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    use crate::wins::{self, CaptionButton};
+    unsafe {
+        if code == HC_ACTION as i32 && matches!(w.0 as u32, WM_LBUTTONDOWN | WM_LBUTTONUP) && watch_captions() {
+            let down = w.0 as u32 == WM_LBUTTONDOWN;
+            let click = if down {
+                let h = wins::foreground();
+                let point = (*(l.0 as *const MSLLHOOKSTRUCT)).pt;
+                let kind = wins::pointer_caption(h, point);
+                let target = (kind != CaptionButton::Other).then_some((h, kind));
+                CAPTION_PRESS.set(target);
+                target
+            } else {
+                CAPTION_PRESS.take()
+            };
+            let key = match click {
+                Some((h, CaptionButton::Close)) if wins::CLOSING.load(Relaxed) => Some(Key::CloseButton(h, down)),
+                Some((h, CaptionButton::Minimise)) if wins::CAPTIONS.load(Relaxed) => Some(Key::MinimiseButton(h, down)),
+                _ => None,
+            };
+            if let Some(key) = key {
+                STATE.with_borrow(|(_, post)| {
+                    if let Some(p) = post.as_ref() {
+                        p(key)
+                    }
+                });
+            }
+        }
+        CallNextHookEx(None, code, w, l)
+    }
+}
+
+/// Install the hook. Does nothing if it is already there.
 pub fn start(post: Post<Key>) {
-    if THREAD.load(Relaxed) != 0 {
+    let thread = THREAD.load(Relaxed);
+    if thread != 0 {
+        let _ = unsafe { PostThreadMessageW(thread, REFRESH_MOUSE, WPARAM(0), LPARAM(0)) };
         return;
     }
     let (tx, rx) = std::sync::mpsc::channel();
@@ -672,7 +734,23 @@ pub fn start(post: Post<Key>) {
         THREAD.store(GetCurrentThreadId(), Relaxed);
         let _ = tx.send(());
         let mut m = MSG::default();
-        while GetMessageW(&mut m, None, 0, 0).as_bool() {}
+        let mut mouse = None;
+        loop {
+            if watch_captions() {
+                if mouse.is_none() {
+                    mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(caption_button), None, 0).ok();
+                }
+            } else if let Some(h) = mouse.take() {
+                let _ = UnhookWindowsHookEx(h);
+                CAPTION_PRESS.set(None);
+            }
+            if !GetMessageW(&mut m, None, 0, 0).as_bool() {
+                break;
+            }
+        }
+        if let Some(h) = mouse {
+            let _ = UnhookWindowsHookEx(h);
+        }
         let _ = UnhookWindowsHookEx(h);
         THREAD.store(0, Relaxed);
     });
@@ -1083,6 +1161,16 @@ mod tests {
         run(&mut m, &ALL, &[(LWIN, true), (0x4C, true)]);
         m.agree(0x41, Held { win: false, alt: false, shift: false, ctrl: false }, 100);
         assert_eq!(m.step(0x41, true, &ALL, 100, false), Verdict::default(), "just the letter a");
+        // The next key is Win again: it is on its own this time.
+        let held = |win| Held { win, alt: false, shift: false, ctrl: false };
+        let mut m = Machine::default();
+        m.step(LWIN, true, &ALL, 0, false);
+        m.agree(0x4C, held(true), 100);
+        m.step(0x4C, true, &ALL, 100, false);
+        m.agree(LWIN, held(false), 9000);
+        m.step(LWIN, true, &ALL, 9000, false);
+        m.agree(LWIN, held(true), 9100);
+        assert_eq!(m.step(LWIN, false, &ALL, 9100, false), Verdict { swallow: false, mask: true, key: Some(Key::Win) });
     }
     #[test]
     fn deferred_win_and_injected_replay_for_win_space() {

@@ -3,9 +3,10 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_compose::Align;
-use smooth_core::agents::{Maker, Phase};
+use smooth_core::agents::{summary as agent_summary, Maker, Phase, ServiceStatus};
+use smooth_core::batteries::{self, Battery};
 use smooth_core::bluetooth::{rings, DeviceKind};
-use smooth_core::color::{Color, Palette};
+use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::config::{Ai, AtRest, Bar, Count, DateShows, Desks, Detail, DiskShows, Edge, GpuShows, Island, Marks, Meters, Percentage, Several, Showing, StartButton, Status, Symbol};
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::feeds::Sky;
@@ -23,6 +24,11 @@ pub const SLOT: f32 = 42.0;
 /// The sprite of the mark, among those of the apps, and the picture for it among the chosen ones.
 pub const START: &str = "start:";
 pub const BIN: &str = "shell:RecycleBinFolder";
+/// Space before the first task, shared by the layout and the drop target.
+pub fn task_offset(st: &State) -> f32 {
+    5.0 + SLOT * if st.cfg.games.button { 2.0 } else { 1.0 }
+}
+
 const GAMES: &str = "games:";
 /// The picture of a screenshot in the pill.
 const SHOT_H: f32 = 34.0;
@@ -147,7 +153,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         };
         s.tip = match i {
             // A number alone says neither which limit it is nor whether that much is used or left.
-            Island::Ai => Some(s.detail.clone()).filter(|d| !d.is_empty()),
+            Island::Ai | Island::Batteries => Some(s.detail.clone()).filter(|d| !d.is_empty()),
             Island::ShowDesktop => Some(s.label.clone()),
             // What was left out, and which number it is.
             i if i.meter() && (upright || st.cfg.bar.meters != Meters::Full) => Some(format!("{} · {}", s.label, s.detail)),
@@ -195,6 +201,43 @@ pub fn offered(st: &State) -> Option<u64> {
     st.stash.items.iter().find(|i| matches!(&i.kind, StashKind::Files(f) if f[..] == [p.clone()])).map(|i| i.id)
 }
 
+pub(super) fn ai_note_summary(st: &State) -> Option<String> {
+    let mut counts = std::collections::BTreeMap::new();
+    for (name, _) in st.ai_notes() {
+        *counts.entry(name).or_insert(0) += 1;
+    }
+    if counts.is_empty() {
+        return None;
+    }
+    let by_app = counts.into_iter().map(|(name, n)| format!("{name} {n}")).collect::<Vec<_>>().join(" · ");
+    Some(by_app)
+}
+
+pub(super) fn unread_dot(ui: &Ui, x: f32, y: f32) {
+    ui.p.circle(x, y, 4.0, if ui.c.dark { rgb(0x2196ff) } else { rgb(0x0075db) });
+}
+
+fn unread_summary(count: usize) -> String {
+    format!("{}  {count}", tr("Unread results"))
+}
+
+fn agent_badges(st: &State) -> [(Phase, usize); 3] {
+    let count = |phase| st.agents.iter().flatten().filter(|a| a.phase == phase).count();
+    [(Phase::Approval, count(Phase::Approval)), (Phase::Question, count(Phase::Question)), (Phase::Done, st.unread_completions())]
+}
+
+fn badge_summary(badges: &[(Phase, usize)]) -> String {
+    badges.iter().filter(|(_, n)| *n > 0).map(|&(phase, n)| if phase == Phase::Done { unread_summary(n) } else { format!("{}  {n}", doing(phase)) }).collect::<Vec<_>>().join(" · ")
+}
+
+pub(super) fn prompt_icon(phase: Phase) -> char {
+    if phase == Phase::Approval {
+        g::SHIELD
+    } else {
+        g::HELP
+    }
+}
+
 /// What an island says, in words.
 fn detail(st: &State, i: Island, monitor: isize) -> String {
     let s = &st.stats;
@@ -217,14 +260,32 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
         }),
         Island::Network => format!("{} {}{}{} {}", tr("Download"), speed(&st.cfg.bar, s.down), comma(), tr("Upload"), speed(&st.cfg.bar, s.up)),
         Island::Ai => {
-            let all: Vec<_> = on_bar(st)
+            let mut lines: Vec<_> = on_bar(st)
                 .flat_map(|(p, all)| {
                     let b = p.balance.as_ref().filter(|_| all.is_empty()).map(|b| pair(&p.name, tr("{} left").replace("{}", &b.text())));
                     all.into_iter().map(|w| pair(format!("{} {}", p.name, super::widgets::window_name(&w)), limit(&st.cfg.ai, w.used))).chain(b)
                 })
                 .collect();
-            all.join(comma())
+            for s in agent_summary(st.agents.as_deref().unwrap_or(&[]), utc(st)).iter().filter(|s| s.phase.active() || s.phase == Phase::Failed) {
+                lines.push(format!("{}: {}", s.label, service_state(s)));
+            }
+            lines.push(badge_summary(&agent_badges(st)));
+            lines.retain(|line| !line.is_empty());
+            lines.join(" · ")
         }
+        Island::Batteries if st.batteries.is_empty() => tr("No battery levels available.").into(),
+        Island::Batteries => st
+            .batteries
+            .iter()
+            .map(|b| {
+                let mut s = format!("{} {}", b.name, b.level());
+                if b.charging {
+                    s.push_str(&format!(" ({})", tr("Charging")));
+                }
+                s
+            })
+            .collect::<Vec<_>>()
+            .join(" · "),
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
         Island::Pill if st.pill(monitor) == Pill::Idle => match &st.weather {
             Some(w) if st.cfg.pill.at_rest == AtRest::Weather => degrees(st, w.temp) + comma() + super::widgets::sky_name(w.sky),
@@ -242,7 +303,7 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
             Pill::Toast => super::note::whole(st.toast.as_ref()?),
             Pill::Agents => match st.busy_agents()[..] {
                 [a] => (pair(&a.title, doing(a.phase)), Act::Agent(a.id.clone())),
-                [a, ..] if a.by != Maker::T3 => (a.by.name().into(), Act::Agent(a.id.clone())),
+                [a, ..] if a.by() != Maker::T3 => (a.by().name().into(), Act::Agent(a.id.clone())),
                 _ => ("T3 Code".into(), st.t3().map_or(Act::Toggle(What::Home), |a| Act::App(a.id.clone()))),
             },
             Pill::Hint => (st.hint.as_ref().map(|h| format!("{} {}", h.what, h.how).trim().into())?, Act::Toggle(What::Home)),
@@ -255,6 +316,7 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
         Island::Cpu => w("Processor"),
         Island::Gpu => w("Graphics card"),
         Island::Disk => w("Disks"),
+        Island::Batteries => w("Device batteries"),
         Island::Network => w("Network"),
         Island::Ai => w("AI limits"),
         Island::Github => w("GitHub"),
@@ -432,6 +494,49 @@ pub fn battery_color(b: &smooth_platform::power::Battery, c: &Palette, rest: Col
     } else {
         rest
     }
+}
+
+pub(super) fn peripheral_color(b: &Battery, c: &Palette, rest: Color) -> Color {
+    if b.charging {
+        c.good
+    } else if b.percent <= Status::LOW {
+        device_color(b.percent, c)
+    } else {
+        rest
+    }
+}
+
+fn batteries(f: &mut Flow, all: &[Battery], percentages: bool) {
+    let c = f.c;
+    if all.is_empty() {
+        f.gap(10.0);
+        f.icon(g::BATTERY[0], 17.0, c.faint);
+        f.step(4.0);
+        f.text("—", 12.5, 400, c.dim);
+        return f.gap(10.0);
+    }
+    let shown = batteries::on_bar(all);
+    let extra = all.len() - shown.len();
+    f.gap(8.0);
+    for (i, b) in shown.iter().enumerate() {
+        if i > 0 {
+            f.gap(8.0);
+        }
+        f.add(26.0, |ui, r| {
+            ui.p.ring(r.cx(), r.cy(), 12.0, 2.0, b.percent as f32 / 100.0, peripheral_color(b, &c, c.accent), c.track);
+            ui.p.icon(device_glyph(b.kind), r, 13.0, c.text);
+        });
+        if percentages {
+            f.step(4.0);
+            let like = smooth_core::i18n::percent(100);
+            f.sized(&b.level(), &like, 12.5, 600, peripheral_color(b, &c, c.text));
+        }
+    }
+    if extra > 0 {
+        f.gap(7.0);
+        f.text(&format!("+{extra}"), 12.5, 600, c.dim);
+    }
+    f.gap(9.0);
 }
 
 pub fn device_glyph(k: DeviceKind) -> char {
@@ -629,6 +734,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
         Island::Desktops => return desks(f, st),
+        Island::Batteries => return batteries(f, &st.batteries, st.cfg.bar.battery_percentages),
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         Island::Status => {
             f.gap(6.0);
@@ -888,9 +994,35 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.text(&b.text(), 13.0, 600, if b.amount > 0.0 { c.text } else { c.bad });
                 }
             }
-            if quiet && all.last().is_some_and(|x| !x.1.is_empty()) {
+            let badges = agent_badges(st);
+            let show_badges = badges.iter().any(|(_, n)| *n > 0);
+            if !show_badges && quiet && all.last().is_some_and(|x| !x.1.is_empty()) {
                 f.x += edge;
                 return;
+            }
+            if show_badges {
+                f.gap(9.0);
+                let from = f.x;
+                let down = f.down;
+                f.add(1.0, |ui, r| ui.p.fill(if down { r.center(16.0, 1.0) } else { r.center(1.0, 16.0) }, 0.5, c.track));
+                for (phase, n) in badges.into_iter().filter(|(_, n)| *n > 0) {
+                    f.gap(9.0);
+                    if phase.waits() {
+                        f.icon(prompt_icon(phase), 14.0, phase_color(&c, phase));
+                        f.gap(4.0);
+                    } else {
+                        f.add(8.0, |ui, r| unread_dot(ui, r.cx(), r.cy()));
+                        f.gap(6.0);
+                    }
+                    f.sized(&n.to_string(), "8", 13.0, 600, c.text);
+                }
+                if let Some(ui) = &mut f.ui {
+                    let area = if down { rect(3.0, from, f.h - 6.0, f.x - from + 5.0) } else { rect(from, 3.0, f.x - from + 11.0, f.h - 6.0) };
+                    let s = ui.spot(area, tr("Agents"), 16.0, Act::AiTab(AiTab::Agents));
+                    s.alt = Act::Open(What::Menu(Menu::Bar));
+                    s.detail = badge_summary(&badges);
+                    s.tip = Some(s.detail.clone());
+                }
             }
         }
         // The week is a line below the number.
@@ -1052,8 +1184,18 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             s.pic = Some(GAMES.into());
         });
     }
-    let n = tasks.len().min(ctx.apps);
-    for (i, t) in tasks[..n].iter().enumerate() {
+    let gap = st.pin_gap.filter(|(m, _)| *m == ctx.monitor && ctx.apps > 0);
+    let n = tasks.len().min(ctx.apps.saturating_sub(usize::from(gap.is_some())));
+    for (i, task) in tasks[..n].iter().map(Some).chain([None]).enumerate() {
+        if gap.is_some_and(|(_, slot)| slot.min(n) == i) {
+            f.add(SLOT, |ui, r| {
+                let q = r.center(34., 34.);
+                ui.p.fill(q, 11., c.accent.alpha(0.18));
+                ui.p.stroke(q.inset(0.75, 0.75), 10., 1.5, c.accent);
+                ui.p.icon(g::PIN, q, 16., c.accent);
+            });
+        }
+        let Some(t) = task else { break };
         let title = if t.windows.is_empty() { 0.0 } else { title };
         f.add(SLOT + title, |ui, all| {
             let r = rect(all.x, all.y, all.w - title, all.h);
@@ -1153,6 +1295,45 @@ pub fn doing(p: Phase) -> &'static str {
         Phase::Working | Phase::Idle => tr("At work"),
     }
 }
+/// Colour for an agent or service phase.
+pub fn phase_color(c: &Palette, p: Phase) -> Color {
+    match p {
+        Phase::Approval => {
+            if c.dark {
+                c.good
+            } else {
+                c.good.mix(c.text, 0.32)
+            }
+        }
+        Phase::Question => {
+            if c.dark {
+                c.warn
+            } else {
+                c.warn.mix(c.text, 0.18)
+            }
+        }
+        Phase::Working => c.accent,
+        Phase::Failed => c.bad,
+        Phase::Done => c.good,
+        Phase::Idle => c.faint.alpha(0.45),
+    }
+}
+/// Short status summary for one service across its agents.
+pub fn service_state(s: &ServiceStatus) -> String {
+    if s.waiting > 0 && s.working > 0 {
+        format!("{} · {}", tr("{} waiting").replace("{}", &s.waiting.to_string()), tr("{} at work").replace("{}", &s.working.to_string()))
+    } else if s.waiting > 0 {
+        tr("{} waiting").replace("{}", &s.waiting.to_string())
+    } else if s.working > 0 {
+        tr("{} at work").replace("{}", &s.working.to_string())
+    } else if s.phase == Phase::Failed {
+        tr("Stopped by an error").to_string()
+    } else if s.phase == Phase::Done {
+        tr("Finished").to_string()
+    } else {
+        tr("Idle").to_string()
+    }
+}
 pub fn greeting(st: &State) -> String {
     let hello = match minutes(st.now) / 60 {
         5..=11 => tr("Good morning"),
@@ -1190,6 +1371,7 @@ pub fn shot_place(st: &State) -> Option<Rect> {
 /// How wide a key of the music is, and what is before the title.
 const KEY: f32 = 30.0;
 const COVER: f32 = 48.0;
+const WAVE_SPACE: f32 = 14.0 + 26.0 + 16.0;
 
 fn song(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect) {
     let c = ui.c;
@@ -1267,9 +1449,9 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
             let Some(a) = list.first() else { return };
             let waits = a.phase.waits();
             f.gap(11.0);
-            f.add(26.0, |ui, r| match st.app_by(a.by) {
+            f.add(26.0, |ui, r| match st.app_by(a.by()) {
                 Some(a) => ui.picture(&IconRef::App(a.id.clone()), r.center(26.0, 26.0)),
-                None if a.by != Maker::T3 => super::marks::draw(ui.p, a.by.name(), r.center(20.0, 20.0), c.text),
+                None if a.by() != Maker::T3 => super::marks::draw(ui.p, a.by().name(), r.center(20.0, 20.0), c.text),
                 None => ui.p.icon(g::CODE, r, 16.0, c.dim),
             });
             f.gap(10.0);
@@ -1285,7 +1467,8 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                     return ui.text(&title, r, 13.0, 600, if waits { c.warn } else { c.text });
                 }
                 ui.text(&title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
-                ui.text(doing(a.phase), rect(r.x, 23.0, r.w, 16.0), 11.5, 400, if waits { c.warn } else { c.dim });
+                let sub = if a.provider.is_empty() { doing(a.phase).to_string() } else { format!("{} · {}", a.provider, doing(a.phase)) };
+                ui.text(&sub, rect(r.x, 23.0, r.w, 16.0), 11.5, 400, if waits { c.warn } else { c.dim });
             });
             f.gap(18.0);
         }
@@ -1322,37 +1505,23 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                 f.gap(16.0);
                 return;
             };
-            // The keys take the place of the wave, and what else they need from the title. If too little is left of that, all of it.
-            let room = keys.width - COVER;
-            let left = room - 3.0 * KEY - 14.0;
-            let step = if left >= 84.0 {
-                f.add(left, |ui, r| song(ui, st, t, r));
-                f.gap(6.0);
-                KEY
-            } else {
-                let step = ((room - 8.0) / 3.0).clamp(KEY, KEY + 10.0);
-                f.gap(((room - 8.0 - 3.0 * step) / 2.0).max(0.0));
-                step
-            };
+            // Keep the title's resting width across songs so the keys stay under the pointer.
+            let title = (keys.width - COVER - WAVE_SPACE).max(0.0);
+            f.add(title, |ui, r| song(ui, st, t, r));
             let play = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
-            let mut all = [(t.can_prev, g::PREV, tr("Previous"), Cmd::Prev), (true, play.0, play.1, Cmd::Toggle), (t.can_next, g::NEXT, tr("Next"), Cmd::Next)];
+            let mut buttons = [(t.can_prev, g::PREV, tr("Previous"), Cmd::Prev), (true, play.0, play.1, Cmd::Toggle), (t.can_next, g::NEXT, tr("Next"), Cmd::Next)];
             if st.rtl {
                 // A song runs from left to right in every language.
-                all.reverse();
+                buttons.reverse();
             }
-            for (can, glyph, label, cmd) in all {
-                f.add(step, |ui, r| {
-                    let r = r.center(30.0, 30.0);
-                    if can {
-                        ui.icon_button(r, glyph, label, Act::Media(cmd));
-                    } else {
-                        // It keeps its place, so that the others keep theirs.
-                        ui.p.icon(glyph, r, 15.0, c.faint);
-                        ui.spot(r, label, 0.0, Act::None).glow = None;
-                    }
+            let gap = if !t.can_prev && !t.can_next { (WAVE_SPACE - KEY) / 2.0 } else { 8.0 };
+            f.gap(gap);
+            for (_, glyph, label, cmd) in buttons.into_iter().filter(|b| b.0) {
+                f.add(KEY, |ui, r| {
+                    ui.icon_button(r.center(KEY, KEY), glyph, label, Act::Media(cmd));
                 });
             }
-            f.x = keys.width;
+            f.gap(gap);
         }
         Pill::Timer => {
             let Some(t) = &st.timer else { return };
@@ -1709,11 +1878,113 @@ mod tests {
     fn plain() -> smooth_platform::util::SystemLook {
         smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None }
     }
+
+    #[test]
+    fn batteries_open_the_list_and_describe_even_the_overflow() {
+        use super::*;
+        let mut st = State::new(Default::default(), plain());
+        assert!(matches!(whole(&st, Island::Batteries, 0), Some((_, Act::Toggle(What::Widget(Island::Batteries))))));
+        assert_eq!(detail(&st, Island::Batteries, 0), tr("No battery levels available."));
+        st.batteries = ["A", "B", "C", "D"]
+            .into_iter()
+            .zip([10, 0, 100, 25])
+            .map(|(name, percent)| Battery { name: name.into(), kind: DeviceKind::Mouse, container: 0, percent, charging: percent == 0 })
+            .collect();
+        let description = detail(&st, Island::Batteries, 0);
+        for b in &st.batteries {
+            assert!(description.contains(&format!("{} {}", b.name, smooth_core::i18n::percent(b.percent))));
+        }
+        assert!(description.contains(tr("Charging")));
+    }
+
+    #[test]
+    fn ai_notes_tab_counts_windows_notifications_separately() {
+        use super::*;
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let note = |id, app: &str| smooth_platform::notify::Note {
+            id,
+            app: app.into(),
+            aumid: app.into(),
+            title: "Codex".into(),
+            body: String::new(),
+            at: 1,
+            click: None,
+            tray: None,
+            source: None,
+            asks: false,
+            face: None,
+        };
+        st.notes = vec![note(1, "Codex"), note(2, "Mail"), note(3, "Claude"), note(4, "Codex")];
+        st.toast = Some(Toast { note: st.notes[0].clone(), until: std::time::Instant::now(), to: To::Sender });
+        assert_eq!(st.unread_completions(), 0);
+        assert!(detail(&st, Island::Ai, 1).is_empty());
+        assert_eq!(st.ai_notes().count(), 3);
+        assert_eq!(ai_note_summary(&st).as_deref(), Some("Claude 1 · Codex 2"));
+        st.notes.retain(|n| n.id != 1);
+        assert_eq!(st.ai_notes().count(), 2);
+        st.notes.retain(|n| n.id == 2);
+        assert!(ai_note_summary(&st).is_none());
+    }
+
+    #[test]
+    fn ai_island_counts_only_finished_unread_chats() {
+        use super::*;
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let task = |id: &str, phase, unread| {
+            let mut a = smooth_core::agents::codex_session(r#"{"type":"event_msg","payload":{"type":"task_complete"}}"#, id, 100, 101, 42).unwrap();
+            a.phase = phase;
+            a.unread = unread;
+            a
+        };
+        st.agents = Some(vec![
+            task("old", Phase::Done, Some(true)),
+            task("new", Phase::Done, Some(true)),
+            task("opened", Phase::Done, Some(false)),
+            task("unknown", Phase::Done, None),
+            task("working", Phase::Working, Some(true)),
+            task("approval", Phase::Approval, Some(true)),
+            task("question", Phase::Question, None),
+            task("failed", Phase::Failed, Some(true)),
+        ]);
+        assert_eq!(agent_badges(&st), [(Phase::Approval, 1), (Phase::Question, 1), (Phase::Done, 2)]);
+        for phase in [Phase::Approval, Phase::Question] {
+            assert!(detail(&st, Island::Ai, 1).contains(doing(phase)));
+        }
+        assert_eq!(st.unread_completions(), 2);
+        assert!(detail(&st, Island::Ai, 1).contains(&unread_summary(2)));
+        st.agents.as_mut().unwrap()[0].unread = Some(false);
+        assert_eq!(st.unread_completions(), 1);
+        st.agents.as_mut().unwrap()[1].unread = Some(false);
+        assert_eq!(st.unread_completions(), 0);
+        assert!(!detail(&st, Island::Ai, 1).contains(tr("Unread results")));
+        assert_eq!(agent_badges(&st), [(Phase::Approval, 1), (Phase::Question, 1), (Phase::Done, 0)]);
+    }
+
     #[test]
     fn show_desktop_is_a_button_without_a_panel() {
         use super::*;
         let st = State::new(Default::default(), plain());
         assert!(matches!(whole(&st, Island::ShowDesktop, 0), Some((_, Act::ShowDesktop))));
+    }
+
+    #[test]
+    fn hover_keeps_the_song_and_only_grows_the_pill_on_its_screen() {
+        use super::*;
+        let fonts = smooth_compose::Gfx::fonts().unwrap();
+        let mut st = State::new(Default::default(), plain());
+        st.track = Some(crate::state::tests::track("player", true));
+        let width = |st: &State, monitor| size(st, &fonts, Ctx { apps: 0, monitor, w: 1920.0, h: 1080.0 }, Island::Pill).0;
+        let rest = width(&st, 1);
+        st.keys = Some(Keys { monitor: 1, width: rest, hold: false });
+        assert_eq!((width(&st, 1), width(&st, 2)), (rest + 50.0, rest));
+        st.track.as_mut().unwrap().title = "A much longer title for the next song".into();
+        assert_eq!(width(&st, 1), rest + 50.0);
+        st.track.as_mut().unwrap().can_prev = false;
+        assert_eq!(width(&st, 1), rest + 20.0);
+        st.track.as_mut().unwrap().can_next = false;
+        assert_eq!(width(&st, 1), rest);
     }
 
     #[test]

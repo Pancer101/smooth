@@ -6,10 +6,10 @@ use crate::ui::*;
 use crate::{layout, views};
 use smooth_compose::painter::Shared;
 use smooth_compose::{Bitmap, Gfx, Painter};
-use smooth_core::agents::{Agent, Maker, Phase};
+use smooth_core::agents::{Agent, Maker, Phase, Service, Source};
 use smooth_core::bluetooth::DeviceKind;
 use smooth_core::color::{rgb, Color, Contrast};
-use smooth_core::config::{Agents, AppsAs, AtRest, Backing, Config, Edge, Engine, Island, Layout, Several, Showing, StartButton, StartSize};
+use smooth_core::config::{Agents, AppsAs, AtRest, Backing, CloseMotion, Config, Edge, Engine, Island, Layout, Several, Showing, StartButton, StartSize, WindowMotion};
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Day, Hour, Sky, Town, Weather};
@@ -99,8 +99,24 @@ pub fn run(args: &[String]) -> Result<()> {
             eprintln!("unknown view: {name}");
             std::process::exit(2);
         };
+        // Sample a settings transition with expanded [collapse] elapsed=<ms>.
+        if let [What::Settings(page)] = list.as_slice() {
+            if has("expanded") {
+                let start = Instant::now();
+                for &group in SettingsGroup::on(*page) {
+                    if group.enabled(&st.cfg) {
+                        if has("collapse") {
+                            st.settings_groups.toggle(group, start, smooth_motion::Motion { reduced: true, ..Default::default() });
+                        }
+                        st.settings_groups.toggle(group, start, Default::default());
+                    }
+                }
+                let ms = val("elapsed").and_then(|s| s.parse().ok()).unwrap_or(1000);
+                st.settings_groups.advance(start + Duration::from_millis(ms), &st.cfg, Default::default());
+            }
+        }
         let open = val("open").and_then(|name| pick(&mut st, name)).and_then(|v| v.into_iter().next()).filter(|w| !matches!(w, What::Island(_)));
-        // The pill is as wide as before somebody pointed at it.
+        // Measure the resting width before expanding the music controls.
         if let Some(k) = st.keys.take() {
             let ctx = Ctx { apps: 0, monitor: k.monitor, w: 1920.0, h: 1080.0 };
             st.keys = Some(Keys { width: views::bar::pill_width(&st, &gfx.shared, ctx), ..k });
@@ -147,10 +163,71 @@ fn over(st: &State) -> Toast {
 }
 
 fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
+    if matches!(name, "bar-ai-icons" | "agents-bar" | "agents-dots" | "widget-ai" | "widget-agents" | "compact-agents" | "ai-notes") {
+        let now = views::bar::utc(st);
+        for (id, app, title, body) in
+            [(3, "Claude", "Design review", "Ready for review"), (4, "Codex", "Fix SQLite WAL timestamp check", "Tests passed"), (5, "Codex", "Update the launcher", "Changes are ready")]
+        {
+            st.notes.insert(
+                0,
+                os::notify::Note {
+                    id,
+                    app: app.into(),
+                    aumid: if app == "Codex" { smooth_core::toast::CODEX_APP.into() } else { app.into() },
+                    title: title.into(),
+                    body: body.into(),
+                    at: now - (6 - id as i64) * 55,
+                    click: None,
+                    tray: None,
+                    source: None,
+                    asks: false,
+                    face: None,
+                },
+            );
+        }
+    }
     let page = |s: &str| Page::ALL.into_iter().find(|p| format!("{p:?}").to_lowercase() == s);
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
+        "bar-ai-icons" => {
+            st.cfg.ai.detail = smooth_core::config::Detail::Marks;
+            return Some(vec![]);
+        }
         "bar" => return Some(vec![]),
+        "settings-motion" => {
+            st.cfg.look.windows = WindowMotion::Sweep;
+            st.cfg.look.close = CloseMotion::Wave;
+            st.cfg.look.independent_windows = true;
+            What::Settings(Page::Look)
+        }
+        "bar-batteries" | "island-batteries" | "island-batteries-percent" | "widget-batteries" | "settings-batteries" | "batteries-empty" | "batteries-many" => {
+            use smooth_core::batteries::Battery;
+            use smooth_core::bluetooth::DeviceKind::*;
+            st.batteries = [("MCHOSE A7 V2 Ultra+", Mouse, 68, false), ("MCHOSE X9", Headphones, 85, true), ("MX Keys Mini", Keyboard, 19, false)]
+                .into_iter()
+                .map(|(name, kind, percent, charging)| Battery { name: name.into(), kind, container: 0, percent, charging })
+                .collect();
+            if name == "settings-batteries" {
+                st.cfg.bar.put(Island::Batteries, Some(smooth_core::config::Zone::Middle));
+                return Some(vec![What::Settings(Page::Islands)]);
+            }
+            if name == "batteries-empty" {
+                st.batteries.clear();
+            }
+            st.cfg.bar.battery_percentages |= name == "island-batteries-percent";
+            if matches!(name, "widget-batteries" | "batteries-many") {
+                st.batteries.insert(0, Battery { name: "DualSense".into(), kind: Gamepad, container: 0, percent: 45, charging: false });
+            }
+            if matches!(name, "island-batteries" | "island-batteries-percent") {
+                return Some(vec![What::Island(Island::Batteries)]);
+            }
+            if matches!(name, "bar-batteries" | "batteries-many") {
+                st.cfg.bar.order = vec![Island::Status, Island::Pill, Island::Apps, Island::Batteries];
+                st.code = None;
+                return Some(vec![]);
+            }
+            What::Widget(Island::Batteries)
+        }
         "bar-squares" => {
             st.cfg.bar.start_button = StartButton::Squares;
             return Some(vec![]);
@@ -203,9 +280,18 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.pill.at_rest = AtRest::Nothing;
             return Some(vec![]);
         }
+        "home-music" | "home-music-unsaved" => {
+            let t = st.track.as_mut()?;
+            t.app = "A025C540.Yandex.Music_vfvw9svesycw6!App".into();
+            t.can_like = true;
+            t.liked = Some(name == "home-music");
+            t.can_prev = false;
+            st.sound.sessions.push(os::audio::Session { app: t.app.clone(), exe: r"C:\Store\Y.Music.exe".into(), volume: 0.62, muted: false, playing: true });
+            What::Player
+        }
         "home" | "player" => {
             st.apps.iter_mut().find(|a| a.id == "MSEdge")?.target = r"C:\Apps\msedge.exe".into();
-            st.sound.sessions.push(os::audio::Session { exe: r"C:\Apps\msedge.exe".into(), volume: 0.65, muted: false, playing: true });
+            st.sound.sessions.push(os::audio::Session { app: String::new(), exe: r"C:\Apps\msedge.exe".into(), volume: 0.65, muted: false, playing: true });
             if name == "player" {
                 What::Player
             } else {
@@ -440,6 +526,18 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 _ => What::Quick(Quick::Tray),
             }
         }
+        "widget-agents" | "compact-agents" | "ai-notes" => {
+            st.ai_tab = if name == "ai-notes" { AiTab::Notes } else { AiTab::Agents };
+            st.agents_compact = name == "compact-agents";
+            st.t3_mini = st.agents_compact;
+            What::Widget(Island::Ai)
+        }
+        "agents-bar" | "agents-dots" => {
+            st.cfg.bar.order = vec![Island::Status, Island::Pill, Island::Apps, Island::Ai];
+            st.cfg.ai.detail = if name == "agents-dots" { smooth_core::config::Detail::Rings } else { smooth_core::config::Detail::Marks };
+            st.code = None;
+            return Some(vec![]);
+        }
         "wifi" | "wifi-refreshing" => {
             st.net.scanning = name == "wifi-refreshing";
             What::Quick(Quick::Wifi)
@@ -629,11 +727,23 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     }
                     "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
-                    "agent-copilot" => st.agents = Some(vec![Agent { by: Maker::Copilot, ..agent("Dark theme for the settings", Phase::Approval) }]),
+                    "agent-copilot" => {
+                        st.agents = Some(vec![Agent {
+                            source: Source::Program(Maker::Copilot),
+                            service: Service::Copilot,
+                            provider: "Copilot".into(),
+                            ..agent("Dark theme for the settings", Phase::Approval)
+                        }])
+                    }
                     "code" => {}
                     "music-line" => st.cfg.pill.progress = true,
                     "music-lyrics" => sing(st),
-                    "music-keys" => st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false }),
+                    "music-keys" | "music-radio" => {
+                        if mode == "music-radio" {
+                            st.track.as_mut()?.can_prev = false;
+                        }
+                        st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false });
+                    }
                     "music-long" => {
                         st.track.as_mut()?.title = "Northern Lights over the Old Harbour".into();
                         st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false });
@@ -892,7 +1002,20 @@ fn new_version(newer: bool) -> Update {
 }
 
 fn agent(title: &str, phase: Phase) -> Agent {
-    Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase, by: Maker::T3, within: vec![] }
+    Agent {
+        id: title.into(),
+        title: title.into(),
+        project: "Notes".into(),
+        detail: String::new(),
+        run: String::new(),
+        phase,
+        service: Service::Claude,
+        provider: "Claude".into(),
+        unread: None,
+        within: vec![],
+        source: Source::Program(Maker::T3),
+        updated_at: 0,
+    }
 }
 
 fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
@@ -1184,12 +1307,15 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         at: Instant::now(),
         can_next: true,
         can_prev: true,
+        key: 1,
+        can_like: false,
+        liked: None,
         can_seek: true,
         source: Some(1),
         sources: 3,
     });
     let dev = |id: &str, name: &str, h| os::audio::Device { id: id.into(), name: name.into(), headphones: h };
-    let ses = |exe: &str, volume, muted| os::audio::Session { exe: exe.into(), volume, muted, playing: true };
+    let ses = |exe: &str, volume, muted| os::audio::Session { app: String::new(), exe: exe.into(), volume, muted, playing: true };
     st.sound = os::audio::Sound {
         volume: 0.62,
         muted: false,
@@ -1329,6 +1455,78 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         plan("codex", "Codex", "Codex", vec![win("", 81.0, 9000, 18000), win("", 61.0, 2 * 86400, 7 * 86400)], 4000),
     ];
     st.found = crate::jobs::Found { t3: Some(2), claude: true, copilot: true, opencode: true, ..Default::default() };
+    st.agents = Some(vec![
+        Agent {
+            id: "t3-claude-1".into(),
+            title: "Dark theme for the settings".into(),
+            project: "smooth".into(),
+            detail: "Run cargo test --workspace before committing?".into(),
+            run: "1".into(),
+            phase: Phase::Approval,
+            service: Service::Claude,
+            provider: "Claude".into(),
+            unread: None,
+            within: vec![],
+            source: Source::Program(Maker::T3),
+            updated_at: utc - 12,
+        },
+        Agent {
+            id: "t3-claude-2".into(),
+            title: "Audit bar layout overflow".into(),
+            project: "smooth".into(),
+            detail: "Checking wide German and Russian header strings…".into(),
+            run: "2".into(),
+            phase: Phase::Working,
+            service: Service::Claude,
+            provider: "Claude".into(),
+            unread: None,
+            within: vec![],
+            source: Source::Program(Maker::T3),
+            updated_at: utc - 4,
+        },
+        Agent {
+            id: "12345678-1234-1234-1234-123456789abc".into(),
+            title: "Fix SQLite WAL timestamp check".into(),
+            project: "t3code".into(),
+            detail: String::new(),
+            run: String::new(),
+            phase: Phase::Question,
+            service: Service::OpenAi,
+            provider: "OpenAI".into(),
+            unread: None,
+            within: vec![],
+            source: Source::Standalone { tool: "Codex".into(), pid: 0, codex: true },
+            updated_at: utc - 8,
+        },
+        Agent {
+            id: "12345678-1234-1234-1234-123456789abd".into(),
+            title: "Add folder animations".into(),
+            project: "smooth".into(),
+            detail: String::new(),
+            run: String::new(),
+            phase: Phase::Done,
+            unread: Some(true),
+            service: Service::OpenAi,
+            provider: "OpenAI".into(),
+            within: vec![],
+            source: Source::Standalone { tool: "Codex".into(), pid: 0, codex: true },
+            updated_at: utc - 1200,
+        },
+        Agent {
+            id: "t3-copilot-1".into(),
+            title: "Add unit tests for provider map".into(),
+            project: "smooth".into(),
+            detail: "All 142 core unit tests pass with zero warnings.".into(),
+            run: "3".into(),
+            phase: Phase::Done,
+            service: Service::Copilot,
+            provider: "Copilot".into(),
+            unread: None,
+            within: vec![],
+            source: Source::Program(Maker::T3),
+            updated_at: utc - 240,
+        },
+    ]);
     st.github = (0..200).map(|i| (day.add(i - 199), [0, 2, 1, 3, 4, 0, 1][(i * i) as usize % 7], (i * i) as u32 % 7 * 2)).map(|(d, l, n)| (d, l, if l == 0 { 0 } else { n.max(1) })).collect();
     for d in 0..7 {
         for (i, a) in ids.iter().enumerate().take(5) {

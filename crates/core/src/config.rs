@@ -165,6 +165,15 @@ impl Size {
     }
 }
 
+choice!(CloseMotion { System, Electronic, Wave });
+choice!(WindowMotion { System, Scale, Sweep, Peel, Fade });
+
+impl WindowMotion {
+    pub fn curved(self) -> bool {
+        matches!(self, Self::Sweep | Self::Peel)
+    }
+}
+
 choice!(Clock { Auto, H24, H12 });
 choice!(
     /// Size of the top notification island. `Auto` follows the app's general size.
@@ -260,6 +269,8 @@ pub enum Island {
     Gpu,
     Disk,
     Network,
+    Batteries,
+    #[serde(alias = "agents")]
     Ai,
     Github,
     ScreenTime,
@@ -279,6 +290,7 @@ impl Island {
         Island::Gpu,
         Island::Disk,
         Island::Network,
+        Island::Batteries,
         Island::Ai,
         Island::Github,
         Island::ScreenTime,
@@ -502,6 +514,11 @@ pub struct Look {
     pub animations: Animations,
     pub style: MotionStyle,
     pub speed: MotionSpeed,
+    pub windows: WindowMotion,
+    pub close: CloseMotion,
+    /// Opt in to dock transitions even if Windows temporarily suspends UI motion.
+    pub independent_windows: bool,
+    pub dock_ripple: bool,
     pub marquee: bool,
     pub saving: Saving,
     pub album_colour: bool,
@@ -547,6 +564,7 @@ pub struct Bar {
     pub round_icons: bool,
     /// Behind the apps.
     pub recycle_bin: bool,
+    pub folder_grid: bool,
     pub middle_click_closes: bool,
     pub several: Several,
     pub wheel: Wheel,
@@ -565,6 +583,10 @@ pub struct Bar {
     pub peek: bool,
     pub meters: Meters,
     pub disk: DiskShows,
+    /// Show percentages beside the device icons on the bar.
+    pub battery_percentages: bool,
+    /// Also watch standalone Claude, Codex, Gemini and Copilot sessions outside T3 Code.
+    pub standalone_agents: bool,
     /// Which drive the disk island is about, by its letter. Empty is the first one, `all` all of them together.
     pub drive: String,
     /// The id of the network adapter to measure. Empty is the one that leads to the internet.
@@ -1177,6 +1199,16 @@ impl Default for General {
         }
     }
 }
+impl Look {
+    pub fn animate_close(&self, reduced: bool) -> bool {
+        self.close != CloseMotion::System && (!reduced || self.independent_windows)
+    }
+
+    pub fn animate_windows(&self, reduced: bool) -> bool {
+        self.windows != WindowMotion::System && (!reduced || self.independent_windows)
+    }
+}
+
 impl Default for Look {
     fn default() -> Self {
         Self {
@@ -1192,6 +1224,10 @@ impl Default for Look {
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
             saving: Saving::Windows,
+            windows: WindowMotion::System,
+            close: CloseMotion::System,
+            independent_windows: false,
+            dock_ripple: true,
             marquee: true,
             album_colour: true,
         }
@@ -1223,6 +1259,7 @@ impl Default for Bar {
             hop: true,
             round_icons: false,
             recycle_bin: false,
+            folder_grid: false,
             middle_click_closes: false,
             several: Several::Next,
             wheel: Wheel::Nothing,
@@ -1236,6 +1273,8 @@ impl Default for Bar {
             peek: false,
             meters: Meters::Full,
             disk: DiskShows::Free,
+            battery_percentages: false,
+            standalone_agents: true,
             drive: String::new(),
             adapter: String::new(),
             bits: false,
@@ -1339,6 +1378,7 @@ impl Alerts {
             Maker::T3 => self.agents,
             Maker::Copilot => self.copilot,
             Maker::OpenCode => self.opencode,
+            Maker::Standalone => Agents::Off,
         }
     }
     pub fn any_agents(&self) -> bool {
@@ -1437,7 +1477,7 @@ impl Ai {
 impl Config {
     /// One bad value must not throw away the whole file, so each section is read on its own.
     pub fn parse(text: &str) -> Config {
-        let Ok(t) = text.parse::<toml::Table>() else { return Config::default() };
+        let Ok(mut t) = text.parse::<toml::Table>() else { return Config::default() };
         fn section<T: for<'a> Deserialize<'a> + Default + Serialize>(t: &toml::Table, k: &str) -> T {
             let Some(v) = t.get(k) else { return T::default() };
             if let Ok(x) = v.clone().try_into() {
@@ -1464,6 +1504,10 @@ impl Config {
             }
             toml::Value::Table(good).try_into().unwrap_or_default()
         }
+        // Earlier versions of the AI island called the symbols layout "icons".
+        if let Some(detail) = t.get_mut("ai").and_then(|a| a.get_mut("detail")).filter(|v| v.as_str() == Some("icons")) {
+            *detail = toml::Value::String("marks".into());
+        }
         let mut c = Config {
             general: section(&t, "general"),
             look: section(&t, "look"),
@@ -1481,6 +1525,10 @@ impl Config {
             ai: section(&t, "ai"),
             tools: section(&t, "tools"),
         };
+        // The original desktop build stored shadow opacity as a fraction.
+        if let Some(shadow) = t.get("look").filter(|l| l.get("shadows").is_none()).and_then(|l| l.get("shadow")?.as_float()) {
+            c.look.shadows = (shadow * 100.0) as f32;
+        }
         // Up to 0.6 there was one row, and at its end the button for the desktop went to the corner by itself.
         if t.get("bar").is_some_and(|b| b.get("right").is_none()) && c.bar.order.last() == Some(&Island::ShowDesktop) {
             c.bar.put(Island::ShowDesktop, Some(Zone::Right));
@@ -1498,10 +1546,23 @@ impl Config {
     }
     /// Does anything need the notifications of other programs? If not, nobody reads them.
     pub fn reads_notifications(&self) -> bool {
-        self.home.notifications || self.alerts.in_pill || self.alerts.island || self.alerts.codes
+        self.home.notifications || self.alerts.in_pill || self.alerts.island || self.alerts.codes || self.bar.zone(Island::Ai).is_some()
     }
     pub fn reads_telegram(&self) -> bool {
         self.alerts.telegram && (self.home.notifications || self.alerts.in_pill || self.alerts.island)
+    }
+    /// Does anything show or announce agents? If not, nothing watches them.
+    pub fn reads_agents(&self) -> bool {
+        self.alerts.any_agents() || self.bar.zone(Island::Ai).is_some()
+    }
+    pub fn follows(&self, by: Maker) -> bool {
+        self.alerts.of(by) != Agents::Off
+            || (self.bar.zone(Island::Ai).is_some()
+                && match by {
+                    Maker::T3 => true,
+                    Maker::Standalone => self.bar.standalone_agents,
+                    _ => false,
+                })
     }
     pub fn repair(&mut self) {
         // A language this version does not have, from a newer one or a typo, follows the system.
@@ -1604,6 +1665,19 @@ mod tests {
         assert_eq!((c.bar.zone(Island::Tray), c.reset(&["bar.order"]).bar.zone(Island::Tray)), (None, Some(Zone::Middle)));
     }
     #[test]
+    fn device_batteries_and_percentages_are_opt_in() {
+        let mut c = Config::default();
+        assert_eq!(c.bar.zone(Island::Batteries), None);
+        assert!(!c.bar.battery_percentages);
+        c.bar.put(Island::Batteries, Some(Zone::Right));
+        c.bar.battery_percentages = true;
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        let reset = c.reset(&["bar.battery_percentages"]);
+        assert!(!reset.bar.battery_percentages);
+        assert_eq!(reset.bar.zone(Island::Batteries), Some(Zone::Right));
+    }
+
+    #[test]
     fn timers_of_ones_own_stay_sensible() {
         let c = Config::parse("[home]\nbreak_minutes = 999\ntimers = [0, 45]\n");
         assert_eq!((c.home.break_minutes, c.home.timers, c.home.focus_minutes), (60, [1, 45], 25));
@@ -1684,6 +1758,42 @@ mod tests {
         assert_eq!(Config::parse("[status]\nhidden = [\"toaster\"]\nseconds = true").status, Status { seconds: true, ..Default::default() });
     }
     #[test]
+    fn window_appearance_keeps_defaults_and_clamps_shadow() {
+        let older = Config::parse("[look]\ntint = 0.8");
+        assert!(older.look.dock_ripple);
+        assert!(!Config::parse("[look]\ndock_ripple = false").look.dock_ripple);
+        assert_eq!((older.look.shadows, older.look.windows), (Look::default().shadows, WindowMotion::System));
+        let c = Config::parse("[look]\nshadows = -1.0\nwindows = 'sweep'");
+        assert_eq!((c.look.shadows, c.look.windows), (0.0, WindowMotion::Sweep));
+        let paper = Config::parse("[look]\nwindows = 'peel'");
+        assert_eq!(older.look.close, CloseMotion::System);
+        for effect in CloseMotion::ALL {
+            let mut cfg = Config::default();
+            cfg.look.close = *effect;
+            let loaded = Config::parse(&toml::to_string_pretty(&cfg).unwrap());
+            assert_eq!(loaded.look.close, *effect);
+            assert_eq!(loaded.look.animate_close(false), *effect != CloseMotion::System);
+            assert!(!loaded.look.animate_close(true));
+        }
+        assert_eq!(paper.look.windows, WindowMotion::Peel);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&paper).unwrap()).look.windows, WindowMotion::Peel);
+        assert_eq!(Config::parse("[look]\nshadows = 200.0").look.shadows, 100.0);
+        assert_eq!(Config::parse("[look]\nshadows = nan").look.shadows, Look::default().shadows);
+    }
+    #[test]
+    fn independent_transitions_are_opt_in_and_never_override_system_mode() {
+        let mut c = Config::parse("[look]\nwindows = 'sweep'");
+        assert!(!c.look.animate_windows(true));
+        assert!(c.look.animate_windows(false));
+        c.look.independent_windows = true;
+        assert!(c.look.animate_windows(true));
+        c.look.windows = WindowMotion::System;
+        assert!(!c.look.animate_windows(true));
+        assert!(!c.look.animate_windows(false));
+        assert!(Config::parse("[look]\nwindows = 'scale'\nindependent_windows = true").look.animate_windows(true));
+    }
+
+    #[test]
     fn middle_click_keeps_the_old_default_and_remembers_the_choice() {
         let mut c = Config::parse("[bar]\nmagnify = false");
         assert!(!c.bar.middle_click_closes);
@@ -1735,6 +1845,7 @@ mod tests {
         c.bar.floating_panels = true;
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
+        c.bar.standalone_agents = false;
         // What was written before there was a choice.
         let old = Config::parse("[games]\nby_name = true\nlook = \"hologram\"").games;
         assert_eq!((old.look, old.backdrop), (GamesLook::Wall, true));
@@ -1749,6 +1860,43 @@ mod tests {
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
         c.bar.pins = Some(vec![]);
         assert!(Config::parse(&toml::to_string_pretty(&c).unwrap()).bar.profiles.is_empty(), "nobody needs it any more");
+    }
+
+    #[test]
+    fn ai_on_either_side_follows_the_same_sources_and_respects_the_pill() {
+        let mut cfg = Config::parse("[ai]\ndetail = 'icons'");
+        assert_eq!(cfg.ai.detail, Detail::Marks);
+        for zone in Bar::ZONES {
+            cfg.bar.put(Island::Ai, Some(zone));
+            cfg.bar.standalone_agents = true;
+            assert!(cfg.follows(Maker::Standalone) && cfg.follows(Maker::T3));
+            assert!(!cfg.follows(Maker::Copilot) && !cfg.follows(Maker::OpenCode));
+            cfg.bar.standalone_agents = false;
+            assert!(cfg.follows(Maker::T3) && !cfg.follows(Maker::Standalone));
+        }
+        cfg.bar.put(Island::Ai, None);
+        cfg.alerts.opencode = Agents::Needed;
+        assert!(cfg.reads_agents() && cfg.follows(Maker::OpenCode) && !cfg.follows(Maker::T3));
+    }
+
+    #[test]
+    fn legacy_agents_island_moves_into_ai_without_losing_other_islands() {
+        for order in [r#""ai", "agents""#, r#""agents""#, r#""ai""#] {
+            let mut cfg = Config::parse(&format!(
+                r#"[bar]
+order = ["tray", "status", "pill", "apps", {order}, "network"]
+standalone_agents = false"#
+            ));
+            assert_eq!(cfg.bar.order, [Island::Tray, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Network]);
+            assert!(!cfg.bar.standalone_agents);
+            cfg.home.notifications = false;
+            cfg.alerts.in_pill = false;
+            cfg.alerts.codes = false;
+            cfg.alerts.agents = Agents::Off;
+            assert!(cfg.reads_notifications() && cfg.reads_agents());
+            cfg.bar.order.retain(|i| *i != Island::Ai);
+            assert!(!cfg.reads_notifications() && !cfg.reads_agents());
+        }
     }
 
     #[test]
@@ -2016,6 +2164,12 @@ mod tests {
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
     }
     #[test]
+    fn desktop_shadow_migrates_once() {
+        let c = Config::parse("[look]\nshadow = 0.4");
+        assert_eq!(c.look.shadows, 40.0);
+        assert_eq!(Config::parse("[look]\nshadow = 0.4\nshadows = 15").look.shadows, 15.0);
+    }
+    #[test]
     fn notification_island_config_round_trip() {
         let mut c = Config::default();
         assert!(!c.alerts.island);
@@ -2036,6 +2190,8 @@ mod tests {
         assert!(c.reads_telegram() && c.hides_banners());
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
         c.alerts.island = false;
+        assert!(c.reads_notifications() && !c.reads_telegram() && !c.hides_banners(), "the AI island still needs Windows notifications");
+        c.bar.put(Island::Ai, None);
         assert!(!c.reads_notifications() && !c.reads_telegram() && !c.hides_banners());
     }
 }

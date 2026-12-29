@@ -28,6 +28,8 @@ pub mod g {
     pub const PAUSE: char = '\u{F8AE}';
     pub const NEXT: char = '\u{F8AD}';
     pub const PREV: char = '\u{F8AC}';
+    pub const HEART: char = '\u{EB51}';
+    pub const HEART_FILLED: char = '\u{EB52}';
     pub const BELL: char = '\u{EA8F}';
     pub const CALENDAR: char = '\u{E787}';
     pub const ADD: char = '\u{E710}';
@@ -81,6 +83,7 @@ pub mod g {
     pub const BAR: char = '\u{E90E}';
     pub const ISLANDS: char = '\u{F246}';
     pub const INFO: char = '\u{E946}';
+    pub const HELP: char = '\u{E897}';
     pub const LINK: char = '\u{E71B}';
     pub const SHIELD: char = '\u{EA18}';
     pub const PICTURE: char = '\u{E8B9}';
@@ -93,6 +96,8 @@ pub mod g {
     pub const SEE: char = '\u{E7B3}';
     pub const HIDE: char = '\u{ED1A}';
     pub const WINDOW: char = '\u{E8A7}';
+    pub const COMPACT: char = '\u{E73F}';
+    pub const EXPAND: char = '\u{E740}';
     pub const FOCUS: char = '\u{F272}';
     pub const TODO: char = '\u{E9D5}';
     pub const STASH: char = '\u{F0E3}';
@@ -250,11 +255,19 @@ pub enum Drawn {
     Icon(Rc<Bitmap>, f32),
     /// Name to take a letter from while there is no icon.
     Letter(String),
+    Fan {
+        name: String,
+        icon: Option<Rc<Bitmap>>,
+        left: bool,
+        dir: bool,
+        index: usize,
+        explorer: bool,
+    },
     Dot(Color),
     /// The mark of Start.
     Mark,
-    /// The same as four plain squares.
     Squares,
+    Tile(Tile),
     /// The controller of the games.
     Pad,
     Card(Card),
@@ -262,8 +275,25 @@ pub enum Drawn {
     /// every side by how far it reaches.
     Glow(Color, f32),
 }
+/// A window in the switcher, without its picture.
+#[derive(Clone)]
+pub struct Tile {
+    pub icon: Option<Rc<Bitmap>>,
+    /// Name to take a letter from while there is no icon.
+    pub app: String,
+    pub title: String,
+    pub number: Option<usize>,
+    pub on: bool,
+    pub minimized: bool,
+    pub hovered: bool,
+}
+impl PartialEq for Tile {
+    fn eq(&self, o: &Self) -> bool {
+        self.icon.as_ref().map(Rc::as_ptr) == o.icon.as_ref().map(Rc::as_ptr)
+            && (&self.app, &self.title, self.number, self.on, self.minimized, self.hovered) == (&o.app, &o.title, o.number, o.on, o.minimized, o.hovered)
+    }
+}
 impl Drawn {
-    /// Whether it is the sign of Start, which turns while that is open.
     pub fn turns(&self) -> bool {
         matches!(self, Drawn::Mark | Drawn::Squares)
     }
@@ -273,8 +303,20 @@ impl PartialEq for Drawn {
         match (self, o) {
             (Drawn::Icon(a, x), Drawn::Icon(b, y)) => Rc::ptr_eq(a, b) && x == y,
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
+            (Drawn::Fan { name: a, icon: x, left: l, dir: d, explorer: e, .. }, Drawn::Fan { name: b, icon: y, left: r, dir: f, explorer: g, .. }) => {
+                a == b
+                    && l == r
+                    && d == f
+                    && e == g
+                    && match (x, y) {
+                        (Some(x), Some(y)) => Rc::ptr_eq(x, y),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            }
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
             (Drawn::Mark, Drawn::Mark) | (Drawn::Squares, Drawn::Squares) | (Drawn::Pad, Drawn::Pad) => true,
+            (Drawn::Tile(a), Drawn::Tile(b)) => a == b,
             (Drawn::Card(a), Drawn::Card(b)) => a == b,
             (Drawn::Glow(a, x), Drawn::Glow(b, y)) => a == b && x == y,
             _ => false,
@@ -657,7 +699,9 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
     match d {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
         Drawn::Letter(n) => letter(p, c, n, r),
+        Drawn::Fan { name, icon, left, dir, explorer, .. } => crate::views::folders::paint_row(p, c, r, name, icon.as_deref(), *left, (*dir, *explorer)),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
+        Drawn::Tile(t) => crate::views::switcher::tile(p, c, t, r),
         Drawn::Card(x) => crate::views::pickers::card(p, x, r),
         Drawn::Glow(col, reach) => {
             for i in 0..22 {

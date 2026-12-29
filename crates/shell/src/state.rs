@@ -29,6 +29,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod settings;
+pub use settings::{SettingsGroup, SettingsGroups};
+
 /// Something that can be shown in a piece of glass.
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
@@ -54,6 +57,7 @@ pub enum What {
     Weather,
     /// The windows of one app.
     Windows(String),
+    Folder(String, smooth_core::folders::View),
     /// One of them, taken from there by the pointer.
     Carried(isize),
     Menu(Menu),
@@ -183,6 +187,14 @@ pub enum Tab {
     Lyrics,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AiTab {
+    #[default]
+    Limits,
+    Agents,
+    Notes,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
     Search,
@@ -215,7 +227,7 @@ pub enum Slide {
     Volume,
     Brightness(isize),
     App(String),
-    Seek,
+    Seek(u64),
     Tint,
     Shadows,
     Corners,
@@ -341,6 +353,7 @@ pub enum Act {
     /// Go to a video call.
     Join(String),
     Tab(Tab),
+    AiTab(AiTab),
     /// Change the settings for this screen, or for all.
     Only(Option<String>),
     /// Copy it and put it where the user was writing.
@@ -361,6 +374,18 @@ pub enum Act {
     NoteOpen(u64),
     /// Show a thread of T3 Code.
     Agent(String),
+    CodexThread(String),
+    /// Focus the window running a standalone coding agent.
+    FocusAgent {
+        pid: u32,
+        tool: String,
+    },
+    /// Focus or launch the T3 Code desktop window.
+    OpenT3,
+    /// Snap T3 Code into a compact always-on-top sidecar window, or restore it.
+    ToggleMiniT3,
+    /// Switch the Agents panel between compact active-only view and all services.
+    ToggleAgentsCompact,
     NoteDismiss(u64),
     IslandOpen(u64),
     IslandDismiss(u64),
@@ -426,6 +451,9 @@ pub enum Act {
     /// The weather is to be that of where the computer is.
     Here,
     Set(Change),
+    RefreshBatteries,
+    DeviceSettings(smooth_core::bluetooth::DeviceKind, u128),
+    ToggleSettingsGroup(SettingsGroup),
     Autostart(bool),
     /// Copy this program to the user's programs and go on from there.
     Install,
@@ -598,7 +626,7 @@ pub struct Shot {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Keys {
     pub monitor: isize,
-    /// How wide it was. It stays that way, or the keys would run away from the pointer with the next song.
+    /// Resting width, used to keep the space for the title stable across songs during hover.
     pub width: f32,
     /// Paused with them: the music stays, whatever else there is to show, so that it can go on.
     pub hold: bool,
@@ -657,6 +685,7 @@ impl TrayDrag {
 
 pub struct State {
     pub cfg: Config,
+    pub settings_groups: SettingsGroups,
     pub look: os::util::SystemLook,
     /// The language is read from right to left, and so everything is laid out.
     pub rtl: bool,
@@ -715,6 +744,9 @@ pub struct State {
     /// It runs without a window, but with an icon in the notification area.
     pub in_tray: bool,
     pub order: Vec<String>,
+    pub pin_gap: Option<(isize, usize)>,
+    pub folder_request: u64,
+    pub folder: crate::folders::Contents,
     pub taskbar_pins: Vec<String>,
     /// The same pins as Windows keeps them.
     pub shortcuts: Vec<smooth_core::tasks::Shortcut>,
@@ -724,6 +756,7 @@ pub struct State {
     pub failed: RefCell<HashSet<String>>,
 
     pub track: Option<os::media::Track>,
+    pub seeking: Option<(u64, f64)>,
     /// Since when it has been silent.
     pub silent: Option<Instant>,
     pub players: Vec<os::media::Player>,
@@ -732,6 +765,8 @@ pub struct State {
     pub sound: os::audio::Sound,
     pub mixer: bool,
     pub net: os::net::Net,
+    pub batteries: Vec<smooth_core::batteries::Battery>,
+    pub refreshing_batteries: bool,
     pub battery: Option<os::power::Battery>,
     /// Not 0 while Windows saves energy, see `Ev::Saver`.
     pub saver: u8,
@@ -816,6 +851,7 @@ pub struct State {
 
     // The interface itself.
     pub tab: Tab,
+    pub ai_tab: AiTab,
     pub day: Date,
     pub month: bool,
     pub drafts: BTreeMap<Field, TextBox>,
@@ -861,6 +897,10 @@ pub struct State {
     pub told_on: Option<isize>,
     pub claude_ready: bool,
     pub autostart: bool,
+    /// Show only active/recent services in a slimmer Agents panel.
+    pub agents_compact: bool,
+    /// Whether T3 Code is currently snapped into compact always-on-top mode.
+    pub t3_mini: bool,
     /// This is the copy that `--install` made.
     pub installed: bool,
     /// How far the settings were moved from the middle of the screen.
@@ -916,6 +956,7 @@ impl State {
         State {
             pal: Palette::new(true, accent, cfg.look.tint),
             cfg,
+            settings_groups: SettingsGroups::new(),
             look,
             rtl: false,
             week: 0,
@@ -950,12 +991,16 @@ impl State {
             jumps: vec![],
             in_tray: false,
             order: vec![],
+            pin_gap: None,
+            folder_request: 0,
+            folder: Default::default(),
             taskbar_pins: vec![],
             shortcuts: vec![],
             icons: Default::default(),
             wanted: Default::default(),
             failed: Default::default(),
             track: None,
+            seeking: None,
             silent: None,
             players: vec![],
             cover: None,
@@ -963,6 +1008,8 @@ impl State {
             sound: Default::default(),
             mixer: false,
             net: Default::default(),
+            batteries: vec![],
+            refreshing_batteries: false,
             battery: None,
             saver: 0,
             can_hibernate: false,
@@ -1022,6 +1069,7 @@ impl State {
             recent: vec![],
             timer: None,
             tab: Tab::Stash,
+            ai_tab: AiTab::default(),
             day: Date::of(now),
             month: false,
             drafts: Default::default(),
@@ -1051,6 +1099,8 @@ impl State {
             told_on: None,
             claude_ready: false,
             autostart: false,
+            agents_compact: false,
+            t3_mini: false,
             installed: false,
             settings_at: (0.0, 0.0),
         }
@@ -1204,6 +1254,14 @@ impl State {
         });
         note
     }
+    /// Only the Windows list owns notifications. The pill can show a copy.
+    pub fn ai_notes(&self) -> impl Iterator<Item = (&'static str, &os::notify::Note)> {
+        self.notes.iter().filter_map(|n| Some((smooth_core::toast::ai_sender(&n.aumid, &n.app)?, n)))
+    }
+    /// One dot per finished chat with an unread response, independent of Windows notifications.
+    pub fn unread_completions(&self) -> usize {
+        self.agents.iter().flatten().filter(|a| a.unread_completion()).count()
+    }
     /// The picture for an app: the one chosen for it, or its own as long as that one is not there.
     pub fn app_icon(&self, id: &str) -> Option<Rc<Bitmap>> {
         self.cfg.bar.icons.get(id).and_then(|p| self.icon(p)).or_else(|| self.icon(id))
@@ -1219,8 +1277,35 @@ impl State {
     }
     pub fn sender_of(&self, id: &str, name: &str) -> String {
         let under = |a: &str| id.strip_prefix(a).is_some_and(|r| r.starts_with('.'));
-        let app = self.apps.iter().find(|a| a.id == *id).or_else(|| self.apps.iter().filter(|a| under(&a.id)).max_by_key(|a| a.id.len()));
-        app.or_else(|| self.apps.iter().find(|a| !name.is_empty() && a.name == *name)).map_or(id, |a| &a.id).to_string()
+        let app = self.apps.iter().find(|a| a.id.eq_ignore_ascii_case(id)).or_else(|| self.apps.iter().filter(|a| under(&a.id)).max_by_key(|a| a.id.len()));
+        app.or_else(|| self.apps.iter().find(|a| !name.is_empty() && a.name.eq_ignore_ascii_case(name))).map_or(id, |a| &a.id).to_string()
+    }
+    pub fn notification_window(&self, note: &os::notify::Note, sender: &str) -> Option<(isize, u32)> {
+        self.sender_window(sender, &note.aumid, &note.title)
+    }
+    pub fn codex_window(&self) -> Option<(isize, u32)> {
+        let id = smooth_core::toast::CODEX_APP;
+        self.sender_window(id, id, "")
+    }
+    fn sender_window(&self, sender: &str, aumid: &str, title: &str) -> Option<(isize, u32)> {
+        if sender.is_empty() {
+            return None;
+        }
+        let matches = |w: &&os::wins::Win| {
+            self.owner.get(&w.hwnd).is_some_and(|id| id.eq_ignore_ascii_case(sender))
+                || !w.aumid.is_empty() && (w.aumid.eq_ignore_ascii_case(aumid) || w.aumid.eq_ignore_ascii_case(sender))
+                || w.exe.eq_ignore_ascii_case(sender)
+        };
+        let wins: Vec<_> = self.wins.iter().filter(matches).collect();
+        let title = title.trim().to_lowercase();
+        if !title.is_empty() {
+            let mut titled = wins.iter().filter(|w| w.title.to_lowercase().contains(&title));
+            if let Some(w) = titled.next().filter(|_| titled.next().is_none()) {
+                return Some((w.hwnd, w.pid));
+            }
+        }
+        let h = smooth_core::tasks::to_show(&wins.iter().map(|w| w.hwnd).collect::<Vec<_>>(), self.active)?;
+        wins.iter().find(|w| w.hwnd == h).map(|w| (h, w.pid))
     }
     /// The list of notifications: the newest of each sender with the others behind it. With one sender there is nothing
     /// to keep apart.
@@ -1255,6 +1340,9 @@ impl State {
         smooth_core::tasks::match_app("", &exe, &apps).map_or(exe, |i| self.apps[i].id.clone())
     }
     pub fn app_name(&self, id: &str) -> String {
+        if smooth_core::folders::folder(id) {
+            return smooth_core::folders::title(id).into();
+        }
         if let Some(a) = self.app(id) {
             return a.name.clone();
         }
@@ -1540,14 +1628,14 @@ impl State {
     }
     /// The app that stands for an agent.
     pub fn program(&self, a: &Agent) -> Option<&os::apps::App> {
-        self.app_by(a.by).or_else(|| self.app(self.owner.get(&self.window(a)?.hwnd)?))
+        self.app_by(a.by()).or_else(|| self.app(self.owner.get(&self.window(a)?.hwnd)?))
     }
     /// The agents that wait for the user, or else those at work, if that is of interest.
     pub fn busy_agents(&self) -> Vec<&Agent> {
-        let all = || self.agents.iter().flatten();
+        let all = || self.agents.iter().flatten().filter(|a| self.cfg.alerts.of(a.by()) != Agents::Off);
         let waiting: Vec<_> = all().filter(|a| a.phase.waits()).collect();
         if waiting.is_empty() {
-            all().filter(|a| a.phase == Phase::Working && self.cfg.alerts.of(a.by) == Agents::All).collect()
+            all().filter(|a| a.phase == Phase::Working && self.cfg.alerts.of(a.by()) == Agents::All).collect()
         } else {
             waiting
         }
@@ -1569,10 +1657,12 @@ impl State {
     /// Does a program want the user?
     pub fn alert(&self, t: &Task) -> bool {
         let here = |a: &Agent| match a.within[..] {
-            [] => !t.windows.is_empty() && self.app_by(a.by).is_some_and(|p| p.id == t.id),
+            [] => !t.windows.is_empty() && self.app_by(a.by()).is_some_and(|p| p.id == t.id),
             _ => self.window(a).is_some_and(|w| t.windows.contains(&w.hwnd)),
         };
-        self.blinking.contains_key(&t.id) || t.windows.iter().any(|w| self.attention.contains(w)) || self.agents.iter().flatten().any(|a| a.phase.waits() && here(a))
+        self.blinking.contains_key(&t.id)
+            || t.windows.iter().any(|w| self.attention.contains(w))
+            || self.agents.iter().flatten().any(|a| a.phase.waits() && self.cfg.alerts.of(a.by()) != Agents::Off && here(a))
     }
     /// Does any of those on the bar there, or one that only has an icon in the notification area?
     pub fn alerts(&self, monitor: isize) -> bool {
@@ -1742,6 +1832,22 @@ pub mod tests {
         assert_eq!(st.note(ids[0]).unwrap().title, "Chat 1");
         assert!(st.note(1).is_none());
     }
+    #[test]
+    fn notification_prefers_the_matching_sender_and_window() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let id = smooth_core::toast::CODEX_APP;
+        let mut n =
+            os::notify::Note { id: 1, app: "Codex".into(), aumid: id.into(), title: "Build".into(), body: String::new(), at: 1, click: None, tray: None, source: None, asks: false, face: None };
+        for (hwnd, app, title) in [(10, "Other", "Build"), (11, id, "Codex"), (12, id, "Build - Codex")] {
+            st.wins.push(os::wins::Win { hwnd, title: title.into(), aumid: app.into(), exe: String::new(), pid: hwnd as u32 + 50, minimized: true, monitor: 1 });
+        }
+        st.active = 11;
+        assert_eq!(st.notification_window(&n, &st.sender(&n)), Some((12, 62)));
+        n.title.clear();
+        assert_eq!(st.notification_window(&n, id), Some((11, 61)));
+        st.wins.clear();
+        assert_eq!(st.notification_window(&n, id), None);
+    }
 
     #[test]
     fn a_second_screen_shows_what_is_on_it() {
@@ -1871,6 +1977,9 @@ pub mod tests {
             at: Instant::now(),
             can_next: true,
             can_prev: true,
+            key: 1,
+            can_like: false,
+            liked: None,
             can_seek: true,
             source: Some(0),
             sources: 1,
@@ -2056,5 +2165,33 @@ pub mod tests {
         st.now = d.at(23 * 60 + 30);
         st.own = vec![own("Birthday", d.add(1).at(0))];
         assert_eq!(st.next_event(), None);
+    }
+    #[test]
+    fn pill_stays_quiet_for_agents_when_alerts_are_off() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.agents = Some(vec![Agent {
+            id: "t1".into(),
+            title: "Waiting".into(),
+            project: "smooth".into(),
+            detail: String::new(),
+            run: "1".into(),
+            phase: Phase::Approval,
+            service: smooth_core::agents::Service::Claude,
+            provider: "Claude".into(),
+            unread: None,
+            source: smooth_core::agents::Source::Program(Maker::T3),
+            within: vec![],
+            updated_at: 0,
+        }]);
+        assert!(st.busy_agents().is_empty());
+        st.cfg.alerts.agents = Agents::Needed;
+        assert_eq!(st.busy_agents().len(), 1);
+        let a = &mut st.agents.as_mut().unwrap()[0];
+        a.source = smooth_core::agents::Source::Program(Maker::OpenCode);
+        assert!(st.busy_agents().is_empty());
+        st.cfg.alerts.opencode = Agents::Needed;
+        assert_eq!(st.busy_agents().len(), 1);
+        st.agents.as_mut().unwrap()[0].source = smooth_core::agents::Source::Standalone { tool: "Codex".into(), pid: 0, codex: true };
+        assert!(st.busy_agents().is_empty());
     }
 }

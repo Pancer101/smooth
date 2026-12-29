@@ -27,6 +27,30 @@ pub enum Button {
     Middle,
 }
 
+/// A transparent, click-through animation window below Smooth's own UI.
+pub fn motion_plane(x: i32, y: i32, w: i32, h: i32) -> Result<isize> {
+    unsafe {
+        let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED;
+        let hi = GetModuleHandleW(None)?;
+        let plane = CreateWindowExW(ex, CLASS, w!(""), WS_POPUP, x, y, w, h, None, None, Some(hi.into()), None)?;
+        let configure = || -> Result<()> {
+            use windows::Win32::Graphics::Dwm::*;
+            SetLayeredWindowAttributes(plane, COLORREF(0), 255, LWA_ALPHA)?;
+            let on = BOOL(1);
+            for attr in [DWMWA_EXCLUDED_FROM_PEEK, DWMWA_TRANSITIONS_FORCEDISABLED] {
+                DwmSetWindowAttribute(plane, attr, &on as *const _ as _, 4)?;
+            }
+            Ok(())
+        };
+        configure().inspect_err(|_| destroy(id(plane)))?;
+        Ok(id(plane))
+    }
+}
+
+pub fn show_below(plane: isize, overlay: isize) -> Result<()> {
+    unsafe { SetWindowPos(hwnd(plane), Some(hwnd(overlay)), 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOOWNERZORDER) }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Touch {
     Down,
@@ -71,6 +95,7 @@ pub enum Ev {
     Display,
     /// A drive was plugged in or pulled out.
     Plugged,
+    DevicesChanged,
     /// Woke up from sleep.
     Resumed,
     /// The screen went on or off, or the session was locked or unlocked.
@@ -346,6 +371,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_DISPLAYCHANGE | WM_DPICHANGED => push(Ev::Display),
             // Windows tells every window about a letter that comes or goes, and about much else.
             WM_DEVICECHANGE if matches!(w.0 as u32, DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE) => push(Ev::Plugged),
+            WM_DEVICECHANGE if w.0 as u32 == DBT_DEVNODES_CHANGED => push(Ev::DevicesChanged),
             WM_POWERBROADCAST => match w.0 as u32 {
                 PBT_APMRESUMEAUTOMATIC => push(Ev::Resumed),
                 PBT_POWERSETTINGCHANGE => {
@@ -672,6 +698,14 @@ pub fn keyboard(h: isize, on: bool) -> Result<bool> {
         ours.TryShow()
     }
 }
+/// Check the physical button when a captured drag crosses another window.
+pub fn primary_button_down() -> bool {
+    unsafe {
+        let key = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
+        GetAsyncKeyState(key.0 as i32) < 0
+    }
+}
+
 pub fn held(k: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(k.0 as i32) < 0 }
 }

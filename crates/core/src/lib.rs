@@ -2,6 +2,7 @@
 pub mod agents;
 pub mod applist;
 pub mod banner;
+pub mod batteries;
 pub mod blink;
 pub mod bluetooth;
 pub mod bubble;
@@ -17,6 +18,7 @@ pub mod edit;
 pub mod feeds;
 pub mod finger;
 pub mod flow;
+pub mod folders;
 pub mod games;
 pub mod gpu;
 pub mod habits;
@@ -29,6 +31,7 @@ pub mod keyboard;
 pub mod layout;
 pub mod looks;
 pub mod lyrics;
+pub mod media;
 pub mod night;
 pub mod qr;
 pub mod quickadd;
@@ -47,6 +50,7 @@ pub mod toast;
 pub mod tray_menu;
 pub mod usage;
 pub mod wheel;
+pub mod window_motion;
 
 pub use smooth_shapes::{color, geom, rect, Rect};
 

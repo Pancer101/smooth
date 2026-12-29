@@ -21,6 +21,8 @@ pub struct Device {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Session {
+    /// Store identity of the audio process, which may have no window of its own.
+    pub app: String,
     /// Program path, or empty for system sounds.
     pub exe: String,
     pub volume: f32,
@@ -191,7 +193,8 @@ fn sessions(d: &IMMDevice) -> Vec<Session> {
     let mut out: Vec<Session> = vec![];
     for (c, v, exe) in controls(d).unwrap_or_default() {
         unsafe {
-            let s = Session { exe, volume: v.GetMasterVolume().unwrap_or(1.0), muted: v.GetMute().is_ok_and(|m| m.as_bool()), playing: c.GetState().is_ok_and(|s| s == AudioSessionStateActive) };
+            let app = c.GetProcessId().ok().and_then(crate::wins::process_aumid).unwrap_or_default();
+            let s = Session { app, exe, volume: v.GetMasterVolume().unwrap_or(1.0), muted: v.GetMute().is_ok_and(|m| m.as_bool()), playing: c.GetState().is_ok_and(|s| s == AudioSessionStateActive) };
             match out.iter_mut().find(|o| o.exe == s.exe) {
                 Some(o) => o.playing |= s.playing,
                 None => out.push(s),
@@ -687,7 +690,7 @@ mod tests {
     }
     #[test]
     fn the_player_decides_which_output() {
-        let s = |exe: &str, playing| Session { exe: exe.into(), volume: 1.0, muted: false, playing };
+        let s = |exe: &str, playing| Session { app: String::new(), exe: exe.into(), volume: 1.0, muted: false, playing };
         let spotify = [s(r"C:\Apps\Spotify\Spotify.exe", true)];
         let game = [s(r"C:\Games\game.exe", true)];
         let app = "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify";

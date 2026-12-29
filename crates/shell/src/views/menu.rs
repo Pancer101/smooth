@@ -52,6 +52,13 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
     let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true });
     let says = |glyph, label| Some(Item { glyph, label, act: Act::None, bad: false });
     match m {
+        Menu::App(id) if smooth_core::folders::folder(id) => vec![
+            i(g::FOLDER, tr("Open in File Explorer"), Act::Url(id.clone())),
+            i(g::COPY, tr("Copy the path"), Act::Copy(id.clone())),
+            None,
+            i(g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.clone())),
+            if st.cfg.bar.icons.contains_key(id) { i(g::RESTART, tr("Original icon"), Act::ResetIcon(id.clone())) } else { i(g::PICTURE, tr("Change icon…"), Act::ChooseIcon(id.clone())) },
+        ],
         Menu::App(id) => {
             let t = st.tasks.iter().find(|t| t.id == *id);
             let windows = st.windows_on(id, ctx.monitor).len();

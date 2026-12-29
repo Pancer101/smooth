@@ -284,11 +284,14 @@ impl IDropTarget_Impl for Target_Impl {
     }
 }
 
+pub(crate) fn target(win: isize) -> IDropTarget {
+    let helper = unsafe { CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok() };
+    Target { win, load: Cell::new(Load::Other), helper, data: Default::default(), said: Default::default() }.into()
+}
 /// Let things be dropped on a window.
 pub fn accept(win: isize) {
     unsafe {
-        let helper = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok();
-        let t: IDropTarget = Target { win, load: Cell::new(Load::Other), helper, data: Default::default(), said: Default::default() }.into();
+        let t = target(win);
         let _ = RegisterDragDrop(hwnd(win), &t);
     }
 }

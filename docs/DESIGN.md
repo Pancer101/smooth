@@ -134,6 +134,72 @@ Four things learned the hard way:
 Slow work (files, network, icons, sound, media) lives on other threads and answers with messages. What the user keeps is written by
 one thread, in order (`Writer` in `core/store.rs`), and the program waits for it only at its end.
 
+## Music on Home and in the player
+
+[Dark preview](images/media-controls-dark.png) · [Light preview](images/media-controls-light.png)
+
+Home and the standalone player share a card. The selected Windows media session supplies the track
+and timeline. The clock advances locally while playing.
+Clicking the rail seeks to the release point even when the mouse hasn't moved. Dragging previews
+the time until release. A session or song change invalidates the drag.
+Players that publish a duration without allowing seeks get a read-only progress bar.
+
+The Store edition of Yandex Music 4.54 reports zero for every timestamp. While its card is visible,
+`crates/platform/src/media/yandex.rs` reads the playback strip through UI Automation with automatic focus disabled
+and checks the title and artist against the selected session. Setting the slider value moves its
+thumb without seeking.
+Smooth temporarily suppresses the restore animation and the system-drawn frame of a minimised
+or covered player. Windows can draw the shadow of the entire active frame even with an empty
+window region. Smooth applies the empty region again after restoring the player without activation,
+because resizing can replace the region. It verifies both the region and the frame before taking
+focus and restores the original rendering state once the player is back in place.
+For a minimised player, this preparation can begin on pointer down without
+taking focus. It expires after one second and never seeks on its own. On release, Smooth
+checks the song and duration, activates the player and gives keyboard focus to the slider.
+The masked frame stays fully clipped. Smooth sets the range to the requested percentage and
+rechecks the track, slider value, keyboard focus and foreground window. A Right arrow press
+commits the position in this version of Yandex Music. Smooth skips the press if modifiers,
+arrow keys or mouse buttons are down. It sends no mouse or touch input and restores focus
+after giving XAML 60 ms to process the key.
+
+The slider's time label is a separate XAML popup. Restoring keyboard focus can show the old time
+before the slider moves. Smooth arms the window watcher before activating the player and keeps it
+armed across repeated checks of the slider. It identifies one small, non-activating popup created
+by the player's UI thread and owned by its frame. An empty region clips the digits but can leave
+the backdrop visible. Smooth queues a hide when the popup is created and repeats it if the same
+popup is shown. The region stays empty until the popup hides, even if Smooth has already regained
+focus. The watcher can restore frame rendering and remove leftover regions after a crash.
+
+The card keeps the requested time while the media worker checks the player's clock in the background.
+The worker skips superseded seeks in the queue and checks again immediately before sending the key.
+Other commands keep their order. A late clock update from an earlier click cannot overwrite
+the latest preview during confirmation. If the clock continues
+from the old position, Smooth can retry once. New user input or a change of focus cancels the retry.
+
+The heart invokes the player's own Like button. That button exposes no saved state, so Smooth reads
+the Store app's local Favorites playlist through a read-only SQLite connection. It matches title,
+artist credits and duration. The worker rechecks the song and button after the lookup, just before
+each toggle. If the account or recording is ambiguous, the heart stays neutral. A successful press
+with unknown state suppresses duplicate toggles for up to 900 ms or until the library reports a
+state. This also applies if the card closes and reopens during that interval.
+For a known state, the heart uses the menu foreground colour and changes immediately on press.
+The player can disable its Like button briefly while saving. Smooth keeps the heart in place
+and preserves the requested fill until the button is available again. The worker checks
+the playlist every 100 ms for up to three seconds. A rapid second press updates the desired state
+and waits for the first change to appear and at least 900 ms to pass before invoking the button
+again. A song change cancels queued presses. Other players need their own integration for likes.
+
+Volume and mute use the Windows mixer on the default output. A unique app ID on an audio process
+takes priority over matching the executable, window or package folder. A browser can share this
+volume across tabs. Ambiguous or missing matches leave the controls hidden.
+
+Use `smooth --render home-music music.png ru` for a saved track or `home-music-unsaved` for the outline.
+With the Store player running,
+`cargo test -p smooth-platform --test yandex -- --ignored` checks the timeline, available controls and mixer
+without changing playback, volume or favourites. Setting `SMOOTH_TEST_YANDEX_SEEK=1` for this test
+also seeks by ten seconds, checks the player's own clock after clearing the preview and seeks
+back to the original playback time.
+
 ## Keys
 
 The low-level keyboard hook has a thread to itself and only runs a small state machine (`platform/keys.rs`, tested key by key). If the hook did
@@ -207,8 +273,8 @@ Windows refuses while a file is open, and the pill passes that on.
 
 ## Music in the pill
 
-Pointing at the music brings its keys, 140 ms later, so that a pointer passing by changes nothing. The pill keeps the width it had (`state::Keys`)
-until the pointer leaves, also when the next song has another title. Otherwise the keys and the neighbours would run away from the pointer.
+When enabled, the music keys replace the wave after 140 ms under the pointer. Only the pill on that screen grows to fit the available keys.
+The resting width (`state::Keys`) keeps the title area the same size until the pointer leaves, even when the next song has a longer title.
 
 The words of a song (`core/lyrics.rs`) are off until somebody wants them. Then lrclib.net is asked once for each song, a little after it has begun,
 and what it says stays in memory. Only a recording of the same length is taken, or the words would come at the wrong time. A timer waits for the next

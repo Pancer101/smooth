@@ -113,6 +113,11 @@ impl Animated {
     pub fn set(&mut self, value: f32) {
         *self = Self { target: value, from: value, velocity: 0.0, instant: true, ..*self };
     }
+    /// Count from another zero: the same place and speed, `by` further on.
+    pub fn shift(&mut self, by: f32) {
+        self.from += by;
+        self.target += by;
+    }
     /// Head for `target`, keeping position and velocity. Returns the starting velocity.
     pub fn go(&mut self, now: Instant, target: f32, spring: Option<Spring>) -> f32 {
         let Some(spring) = spring else {
@@ -227,6 +232,16 @@ impl Motion {
     pub fn swing(&self) -> Option<Spring> {
         self.spring(13.0, 0.5)
     }
+    pub fn tasks(&self) -> Option<Spring> {
+        self.spring(20.0, 0.93)
+    }
+
+    /// Leave room for the bar to grow first. On the way out a shorter
+    /// motion lets adjacent buttons take the slot without overlapping.
+    pub fn task_change(&self, entering: bool) -> Duration {
+        self.time(if entering { 284.0 } else { 188.0 })
+    }
+
     /// One hop of an icon, from the ground to the ground.
     pub fn hop(&self) -> Duration {
         if self.style == Style::Calm {
@@ -333,6 +348,7 @@ mod tests {
     fn reduced_motion_is_instant() {
         let m = Motion { reduced: true, ..Default::default() };
         assert!(m.panel().is_none() && m.content_in().is_zero());
+        assert!(m.tasks().is_none() && m.task_change(true).is_zero() && m.task_change(false).is_zero());
         let mut a = Animated::new(0.0);
         a.go(Instant::now(), 5.0, m.panel());
         assert_eq!(a.value(Instant::now()), 5.0);

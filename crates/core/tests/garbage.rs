@@ -75,7 +75,7 @@ fn network_answers() {
 fn releases() {
     feed(
         &[
-            r##"{"tag_name":"v0.3.0","html_url":"https://github.com/fursonek/smooth/releases/tag/v0.3.0","body":"Hi\n## New\n- **a** [b](c) `d`\n  e","assets":[{"name":"smooth.exe","size":3000000,"digest":"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","url":"https://api.github.com/repos/fursonek/smooth/releases/assets/1","browser_download_url":"https://github.com/fursonek/smooth/releases/download/v0.3.0/smooth.exe"}]}"##,
+            r##"{"tag_name":"v0.3.0","html_url":"https://github.com/Pancer101/smooth/releases/tag/v0.3.0","body":"Hi\n## New\n- **a** [b](c) `d`\n  e","assets":[{"name":"smooth.exe","size":3000000,"digest":"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","url":"https://api.github.com/repos/Pancer101/smooth/releases/assets/1","browser_download_url":"https://github.com/Pancer101/smooth/releases/download/v0.3.0/smooth.exe"}]}"##,
         ],
         |t| drop(release::read(t)),
     );
@@ -159,6 +159,51 @@ fn plan_limits() {
             r#"{"timestamp":"2026-12-24T10:00:00Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":81.0,"window_minutes":300,"resets_at":1782300000},"secondary":{"used_percent":61.0,"window_minutes":10080,"resets_in_seconds":4000},"plan_type":"plus"}}}"#,
         ],
         |t| drop(usage::codex(t, 0)),
+    );
+}
+
+#[test]
+fn agent_sessions() {
+    feed(
+        &[r#"{"timestamp":"2026-12-26T18:00:00.000Z","type":"session_meta","payload":{"id":"s1","cwd":"T:\\Projects\\app","originator":"codex_cli_rs"}}
+{"type":"event_msg","payload":{"type":"task_started"}}"#],
+        |t| drop(agents::codex_session(t, "id", 100, 110, 1)),
+    );
+    feed(
+        &[r#"{"sessionId":"c1","cwd":"T:\\Projects\\app","type":"user","message":{"role":"user","content":"Fix tests"}}
+{"type":"assistant","message":{"stop_reason":"end_turn"}}"#],
+        |t| drop(agents::claude_session(t, "id", "proj", 100, 110, 1)),
+    );
+    feed(
+        &[r#"{"type":"user.message","data":{"content":"Hello"}}
+{"type":"permission.request","data":{}}"#],
+        |t| drop(agents::copilot_session(t, "cwd: C:\\work\\app\nsummary: Fix\n", "id", 100, 110, 1)),
+    );
+    feed(&[r#"{"sessionId":"g1","messages":[{"role":"user","parts":[{"text":"Hi"}]}]}"#], |t| {
+        let _ = (agents::gemini_session(t, "id", "proj", 100, 110, 1), agents::provider_driver(t), agents::parse_timestamp(t));
+    });
+    let empty_str = std::collections::HashMap::new();
+    let empty_ts = std::collections::HashMap::new();
+    feed(
+        &[
+            r#"{"entries":{"a":{"sessionId":"agent-host-codex:/id1","title":"Fix","lastMessageDate":1798312500000,"lastResponseState":0,"isEmpty":false}}}"#,
+            r#"{"sdkSessionId":"s1","folder":"file:///t%3A/Projects/smooth"}"#,
+        ],
+        |t| {
+            let _ = (
+                agents::vscode_chat_index(t, "proj", 1798312510, 1, &empty_str, &empty_ts),
+                agents::vscode_provider_session_id(t),
+                agents::vscode_workspace_project(t),
+                agents::short_preview(t),
+                agents::request_preview(t),
+                agents::antigravity_agent(
+                    &agents::AntigravityRow { id: "a".into(), title: t.into(), workspace_uris: t.into(), status: t.into(), updated_at: 100, not_fully_idle: false, has_waiting_steps: false },
+                    110,
+                    1,
+                    "VS Code",
+                ),
+            );
+        },
     );
 }
 
