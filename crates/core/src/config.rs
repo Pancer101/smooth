@@ -310,6 +310,8 @@ pub struct SearchCfg {
 pub struct Alerts {
     pub do_not_disturb: bool,
     pub in_pill: bool,
+    /// Read Telegram Desktop's own painted notification windows locally.
+    pub telegram: bool,
     /// Show notifications in an animated island at the top of the screen.
     pub island: bool,
     pub island_size: IslandSize,
@@ -474,6 +476,7 @@ impl Default for Alerts {
         Self {
             do_not_disturb: false,
             in_pill: true,
+            telegram: false,
             island: false,
             island_size: IslandSize::Auto,
             island_screen: IslandScreen::Main,
@@ -570,6 +573,9 @@ impl Config {
     /// Does anything need the notifications of other programs? If not, nobody reads them.
     pub fn reads_notifications(&self) -> bool {
         self.home.notifications || self.alerts.in_pill || self.alerts.island || self.alerts.codes || self.bar.order.contains(&Island::Ai)
+    }
+    pub fn reads_telegram(&self) -> bool {
+        self.alerts.telegram && (self.home.notifications || self.alerts.in_pill || self.alerts.island)
     }
     /// Does anything show or announce agents? If not, nothing watches them.
     pub fn reads_agents(&self) -> bool {

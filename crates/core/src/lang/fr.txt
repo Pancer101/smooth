@@ -373,6 +373,8 @@ Type a sum to calculate it, “timer 10” to start a timer, “yt”, “gh”,
 Do not disturb = Ne pas déranger
 New ones wait quietly in the home panel = Les nouvelles attendent discrètement dans l'Accueil
 Show in the pill = Afficher dans la pilule
+Recognize text in Telegram pop-ups on this device = Reconnaître le texte des fenêtres de notification Telegram sur cet appareil
+New message = Nouveau message
 Notification island = Îlot de notifications
 Animated island at the top of the screen = Îlot animé en haut de l'écran
 Notifications now appear here = Les notifications apparaissent maintenant ici

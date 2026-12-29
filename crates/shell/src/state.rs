@@ -237,7 +237,7 @@ pub enum Act {
     Edit(String),
     TodoDone(usize),
     TodoDelete(usize),
-    NoteOpen(u32),
+    NoteOpen(u64),
     /// Show a thread of T3 Code.
     Agent(String),
     CodexThread(String),
@@ -252,7 +252,7 @@ pub enum Act {
     ToggleMiniT3,
     /// Switch the Agents panel between compact active-only view and all services.
     ToggleAgentsCompact,
-    NoteDismiss(u32),
+    NoteDismiss(u64),
     IslandDismiss(u64),
     NotesClear,
     TestNotification,
@@ -493,6 +493,7 @@ pub struct State {
     pub top: Vec<os::stats::Process>,
 
     pub notes: Vec<os::notify::Note>,
+    local_seq: u64,
     pub notes_denied: bool,
     pub toast: Option<Toast>,
     pub notif_islands: Vec<NotifIsland>,
@@ -604,6 +605,7 @@ impl State {
             traffic: Default::default(),
             top: vec![],
             notes: vec![],
+            local_seq: u32::MAX.into(),
             notes_denied: false,
             toast: None,
             notif_islands: vec![],
@@ -686,11 +688,35 @@ impl State {
             }
         }
     }
+    /// A Windows refresh knows nothing about Telegram's custom popups.
+    pub fn windows_notes(&mut self, notes: Vec<os::notify::Note>) {
+        self.notes.retain(os::notify::Note::local);
+        if self.notes.is_empty() {
+            self.notes = notes;
+        } else {
+            self.notes.extend(notes);
+            self.notes.sort_by_key(|n| std::cmp::Reverse(n.at));
+        }
+    }
+    pub fn telegram_note(&mut self, exe: String, text: Option<(String, String)>, at: i64) -> os::notify::Note {
+        let aumid = self.apps.iter().find(|a| a.target.eq_ignore_ascii_case(&exe)).map_or(exe, |a| a.id.clone());
+        let (title, body) = text.unwrap_or_else(|| ("Telegram".into(), smooth_core::i18n::tr("New message").into()));
+        self.local_seq += 1;
+        let note = os::notify::Note { id: self.local_seq, app: "Telegram".into(), aumid, title, body, at, face: None, link: None };
+        self.notes.insert(0, note.clone());
+        // Unlike Windows, Telegram cannot tell us when to retire old previews.
+        let mut count = 0;
+        self.notes.retain(|n| {
+            count += usize::from(n.local());
+            !n.local() || count <= 32
+        });
+        note
+    }
     /// An island can outlive its entry in the notification list.
-    pub fn notification(&self, id: u32) -> Option<&os::notify::Note> {
+    pub fn notification(&self, id: u64) -> Option<&os::notify::Note> {
         self.notes.iter().chain(self.toast.iter().map(|t| &t.note)).chain(self.notif_islands.iter().map(|i| &i.toast.note)).find(|n| n.id == id)
     }
-    /// Only the Windows list owns notifications. Pills and islands can show copies.
+    /// Pills and islands can show copies of notifications already on the list.
     pub fn ai_notes(&self) -> impl Iterator<Item = (&'static str, &os::notify::Note)> {
         self.notes.iter().filter_map(|n| Some((smooth_core::toast::ai_sender(&n.aumid, &n.app)?, n)))
     }
@@ -876,6 +902,34 @@ impl State {
 mod tests {
     use super::*;
     #[test]
+    fn telegram_previews_survive_windows_refreshes_and_have_distinct_ids() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let exe = r"C:\Apps\Telegram.exe";
+        let popup = st.telegram_note(exe.into(), Some(("Анна".into(), "До встречи".into())), 42);
+        assert!(popup.local());
+        assert_eq!(st.sender(&popup), exe);
+        let native = os::notify::Note { id: u32::MAX.into(), at: 44, ..popup.clone() };
+        assert!(!native.local());
+        st.windows_notes(vec![native.clone()]);
+        assert_eq!(st.notes, [native.clone(), popup.clone()]);
+        let second = st.telegram_note(exe.into(), None, 45);
+        assert_ne!(popup.id, second.id);
+        assert_eq!(second.title, "Telegram");
+        assert!(!second.body.is_empty());
+        assert_eq!(st.notification(popup.id).unwrap().body, "До встречи");
+        st.notes.retain(|n| n.id != popup.id);
+        st.windows_notes(vec![]);
+        assert_eq!(st.notes, [second]);
+        st.windows_notes(vec![native.clone()]);
+        for at in 46..86 {
+            st.telegram_note(exe.into(), None, at);
+        }
+        assert_eq!(st.notes.len(), 33);
+        assert_eq!(st.notes.last(), Some(&native));
+        assert_eq!(st.notes[31].at, 54);
+    }
+
+    #[test]
     fn island_click_only_opens_the_requested_notification() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         let until = Instant::now();
@@ -886,7 +940,7 @@ mod tests {
         };
         st.toast = Some(toast(1));
         for seq in [3, 2] {
-            st.notif_islands.push(NotifIsland { toast: toast(seq as u32), phase: smooth_core::island::Phase::Expanded, until, hold: Duration::from_secs(4), monitor: None, seq });
+            st.notif_islands.push(NotifIsland { toast: toast(seq), phase: smooth_core::island::Phase::Expanded, until, hold: Duration::from_secs(4), monitor: None, seq });
         }
         assert_eq!(st.notification(2).unwrap().title, "Task 2");
         assert_eq!(st.notification(1).unwrap().title, "Task 1");
