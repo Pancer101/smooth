@@ -106,7 +106,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
     a.cut_top(8.0);
     // Measure the page by laying it out without painting.
     let h = {
-        let mut l = List { ui, a: rect(0.0, 0.0, a.w, 1e5), dry: true };
+        let mut l = List { ui, a: rect(0.0, 0.0, a.w, 1e5), dry: true, nested: false };
         rows(&mut l, p);
         1e5 - l.a.h
     };
@@ -116,13 +116,14 @@ pub fn draw(ui: &mut Ui, p: Page) {
 pub fn body(ui: &mut Ui, p: Page) {
     ui.c = settings_palette(ui.c);
     let a = ui.p.area();
-    rows(&mut List { ui, a, dry: false }, p);
+    rows(&mut List { ui, a, dry: false, nested: false }, p);
 }
 
 struct List<'u, 'a, 'p> {
     ui: &'u mut Ui<'a, 'p>,
     a: Rect,
     dry: bool,
+    nested: bool,
 }
 
 type Pick<'x> = (&'x str, bool, Change);
@@ -135,29 +136,70 @@ impl List<'_, '_, '_> {
             self.ui.text(s, r.inset(4.0, 0.0), 12.5, 600, self.ui.c.dim);
         }
     }
-    /// Inline controls use the padded content area. A switch uses the entire card.
+    fn background(&self, r: Rect) {
+        let c = self.ui.c;
+        self.ui.p.fill(r, ROW_RADIUS, c.card);
+        if !c.dark {
+            self.ui.p.stroke(r.inset(0.5, 0.5), ROW_RADIUS - 0.5, 1., c.line.alpha(0.78));
+        }
+    }
+
+    /// The heading reveals the options. Only the switch on its right disables the island.
+    fn island_options(&mut self, island: Island, switch: Act, options: impl Fn(&mut List)) {
+        let expanded = self.ui.st.expanded_islands.contains(&island);
+        let mut head = self.a.cut_top(50.0).inset(0.0, 3.0);
+        let start = self.a;
+        if expanded {
+            let mut measure = List { ui: self.ui, a: start, dry: true, nested: true };
+            options(&mut measure);
+            self.a = measure.a;
+        }
+        if self.dry {
+            return;
+        }
+        self.background(rect(head.x, head.y, head.w, head.h + self.a.y - start.y));
+        let title = island_name(island);
+        let toggle = head.cut_right(42.0 + 2.0 * ROW_PAD);
+        let c = self.ui.c;
+        let mut label = head.inset(ROW_PAD, 0.0);
+        self.ui.p.icon(if expanded { g::UP } else { g::DOWN }, label.cut_right(16.0), 12.0, c.dim);
+        label.cut_right(10.0);
+        self.ui.text(title, label, 13.5, 400, c.text);
+        self.ui.p.fill(rect(toggle.x, toggle.cy() - 10.0, 1.0, 20.0), 0.0, c.line);
+        let button = self.ui.spot(head, title, ROW_RADIUS, Act::ToggleIslandOptions(island));
+        button.detail = if expanded { tr("Collapse") } else { tr("Expand") }.into();
+        button.tip = Some(button.detail.clone());
+        self.ui.toggle(toggle, ROW_PAD, ROW_RADIUS, true, title, switch);
+        if expanded {
+            options(&mut List { ui: self.ui, a: start, dry: false, nested: true });
+        }
+    }
+
+    /// Inline controls use the padded content area. A switch uses the entire row.
     fn row(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
         self.card(title, sub, ctl).map(|r| r.inset(ROW_PAD, 0.0))
     }
     fn card(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
-        let width = (self.a.w - 2. * ROW_PAD - ctl - 14.).max(1.);
+        let indent = if self.nested { 22.0 } else { 0.0 };
+        let width = (self.a.w - indent - 2. * ROW_PAD - ctl - 14.).max(1.);
         let sub_h = if sub.is_empty() { 0. } else { self.ui.p.shared().measure(sub, 12.5, 400, Some(width)).1.ceil().max(18.) };
         let r = self.a.cut_top(if sub.is_empty() { 50.0 } else { 44.0 + sub_h }).inset(0.0, 3.0);
         if self.dry {
             return None;
         }
         let c = self.ui.c;
-        self.ui.p.fill(r, ROW_RADIUS, c.card);
-        if !c.dark {
-            self.ui.p.stroke(r.inset(0.5, 0.5), ROW_RADIUS - 0.5, 1., c.line.alpha(0.78));
-        }
-        let q = r.inset(ROW_PAD, 0.0);
-        let w = q.w - ctl - 14.0;
-        if sub.is_empty() {
-            self.ui.text(title, rect(q.x, q.y, w, q.h), 13.5, 400, c.text);
+        if self.nested {
+            self.ui.p.fill(rect(r.x + ROW_PAD, r.y - 3.5, r.w - 2.0 * ROW_PAD, 1.0), 0.0, c.line);
         } else {
-            self.ui.text(title, rect(q.x, q.y + 9.0, w, 20.0), 13.5, 400, c.text);
-            self.ui.para(sub, rect(q.x, q.y + 29., w, sub_h), 12.5, if c.dark { c.dim } else { c.faint });
+            self.background(r);
+        }
+        let mut q = r.inset(ROW_PAD, 0.0);
+        q.cut_left(indent);
+        if sub.is_empty() {
+            self.ui.text(title, rect(q.x, q.y, width, q.h), 13.5, 400, c.text);
+        } else {
+            self.ui.text(title, rect(q.x, q.y + 9.0, width, 20.0), 13.5, 400, c.text);
+            self.ui.para(sub, rect(q.x, q.y + 29., width, sub_h), 12.5, if c.dark { c.dim } else { c.faint });
         }
         Some(r)
     }
@@ -339,13 +381,16 @@ fn rows(l: &mut List, p: Page) {
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
                 let on = cfg.bar.order.contains(&i);
-                l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
-                if i == Island::Batteries && on {
-                    l.toggle(tr("Show battery percentages"), "", cfg.bar.battery_percentages, |c| c.bar.battery_percentages ^= true);
+                let switch = Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) }));
+                match i {
+                    Island::Batteries if on => l.island_options(i, switch, |l| {
+                        l.toggle(tr("Show battery percentages"), "", cfg.bar.battery_percentages, |c| c.bar.battery_percentages ^= true);
+                    }),
+                    Island::Disk if on => l.island_options(i, switch, |l| {
+                        l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
+                    }),
+                    _ => l.switch(island_name(i), "", on, switch),
                 }
-            }
-            if cfg.bar.order.contains(&Island::Disk) {
-                l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
             }
             l.section(tr("Apps"));
             l.toggle(tr("Middle-click to close an app"), tr("Closes all its windows instead of opening a new one"), cfg.bar.middle_click_closes, |c| c.bar.middle_click_closes ^= true);
@@ -771,6 +816,52 @@ fn accent(l: &mut List) {
         };
         l.ui.spot(r, name, 13.0, Act::Set(Rc::new(move |c| c.look.accent = v.clone()))).role = Role::Radio(*hex == cur);
     }
+}
+
+#[test]
+fn island_options_have_separate_controls_and_measure_as_drawn() {
+    use windows::Win32::System::WinRT::*;
+    let queue = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
+    let _queue = unsafe { CreateDispatcherQueueController(queue) }.unwrap();
+    let gfx = smooth_compose::Gfx::new().unwrap();
+    let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+    let mut st = State::new(Default::default(), look);
+    let layout = |st: &State| {
+        let mut spots = vec![];
+        gfx.offscreen(612, 2200, 1.0, |p| {
+            let a = p.area();
+            let mut ui = Ui::new(p, st, Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 });
+            let mut l = List { ui: &mut ui, a, dry: true, nested: false };
+            rows(&mut l, Page::Bar);
+            assert!(l.ui.out.spots.is_empty());
+            let end = l.a.y;
+            l.a = a;
+            l.dry = false;
+            rows(&mut l, Page::Bar);
+            assert_eq!(l.a.y, end);
+            spots = ui.out.spots;
+        })
+        .unwrap();
+        spots
+    };
+    st.cfg.bar.order.push(Island::Batteries);
+    let percentages = tr("Show battery percentages");
+    let closed = layout(&st);
+    assert!(!closed.iter().any(|s| s.label == percentages));
+    st.expanded_islands.insert(Island::Batteries);
+    let open = layout(&st);
+    let heading = open.iter().find(|s| matches!(s.act, Act::ToggleIslandOptions(Island::Batteries))).unwrap();
+    let switch = open.iter().find(|s| s.label == heading.label && matches!(s.role, Role::Toggle(true))).unwrap();
+    let child = open.iter().find(|s| s.label == percentages).unwrap();
+    assert!(heading.r.right() <= switch.r.x && switch.r.bottom() <= child.r.y);
+    assert!(matches!(child.role, Role::Toggle(false)));
+    let Act::Set(change) = &child.act else { panic!() };
+    change(&mut st.cfg);
+    assert!(st.cfg.bar.battery_percentages && st.cfg.bar.order.contains(&Island::Batteries));
+    let Act::Set(disable) = &switch.act else { panic!() };
+    disable(&mut st.cfg);
+    assert!(!layout(&st).iter().any(|s| s.label == percentages || matches!(s.act, Act::ToggleIslandOptions(Island::Batteries))));
+    assert!(st.cfg.bar.battery_percentages);
 }
 
 #[test]

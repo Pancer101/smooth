@@ -287,6 +287,7 @@ pub enum Act {
     Copy(String),
     Town(Town),
     Set(Change),
+    ToggleIslandOptions(Island),
     Autostart(bool),
     Claude(Claude),
     /// Ask for a new version now.
@@ -436,6 +437,8 @@ pub enum StartImport {
 
 pub struct State {
     pub cfg: Config,
+    /// Open sections on the Bar page, independent of the saved settings.
+    pub expanded_islands: HashSet<Island>,
     pub look: os::util::SystemLook,
     pub pal: Palette,
     /// Taken from the wallpaper.
@@ -563,6 +566,7 @@ impl State {
         State {
             pal: Palette::new(true, accent, cfg.look.tint),
             cfg,
+            expanded_islands: HashSet::new(),
             look,
             accent,
             now,

@@ -68,10 +68,15 @@ pub fn run(args: &[String]) -> Result<()> {
             std::process::exit(2);
         };
         let out = args.get(1).cloned().unwrap_or("out.png".into());
+        let scroll = match name {
+            "settings-motion" => 210.0,
+            "settings-islands" => 605.0,
+            _ => 0.0,
+        };
         // The first pass finds out which pictures are needed, and those may ask for others.
         for _ in 0..4 {
             gfx.shared.cut();
-            let (w, h, px) = paint(&gfx, &st, &list, scale, name == "settings-motion")?;
+            let (w, h, px) = paint(&gfx, &st, &list, scale, scroll)?;
             let wanted: Vec<String> = st.wanted.borrow_mut().drain().collect();
             let last = wanted.is_empty();
             for k in wanted {
@@ -145,6 +150,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 return Some(vec![]);
             }
             What::Widget(Island::Batteries)
+        }
+        "settings-islands" => {
+            st.cfg.bar.order.push(Island::Batteries);
+            st.expanded_islands.insert(Island::Batteries);
+            What::Settings(Page::Bar)
         }
         "settings-motion" => {
             st.cfg.look.windows = WindowMotion::Sweep;
@@ -654,7 +664,7 @@ fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
 }
 
 /// One view the way the compositor would show it.
-fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, motion: bool) -> Out {
+fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f32) -> Out {
     let mut out = Out::default();
     p.inner(r, |p| {
         let mut ui = Ui::new(p, st, ctx);
@@ -698,8 +708,7 @@ fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, motion: bool) 
         }
         if let Some((r, h)) = out.body {
             p.clip(r);
-            // In the motion example start at the shadow slider, above the window controls.
-            let scroll = if motion { (h - r.h).clamp(0.0, 210.0) } else { 0.0 };
+            let scroll = (h - r.h).clamp(0.0, scroll);
             p.inner(rect(r.x, r.y - scroll, r.w, h), |p| {
                 let mut ui = Ui::new(p, st, ctx);
                 views::body(&mut ui, w);
@@ -725,7 +734,7 @@ fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, motion: bool) 
     });
     out
 }
-fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, motion: bool) -> Result<(u32, u32, Vec<u8>)> {
+fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, scroll: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
     let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
     let (w, h) = match list.first() {
@@ -748,7 +757,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, motion: bool) -> 
                     let r = r.offset(0.0, h - ctx.h);
                     let what = What::Island(i);
                     glass(p, st, r, views::radius(&what, r.h));
-                    view(p, st, ctx, &what, r, false);
+                    view(p, st, ctx, &what, r, 0.0);
                 }
             }
             Some(x) => {
@@ -756,7 +765,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, motion: bool) -> 
                 if !views::bare(st, x) {
                     glass(p, st, r, views::radius(x, r.h));
                 }
-                view(p, st, ctx, x, r, motion);
+                view(p, st, ctx, x, r, scroll);
                 if let Some(f) = st.start_folder().filter(|_| *x == What::Start) {
                     let sheet = What::StartFolder(f.id);
                     let (w, h) = views::start::folder_size(st, ctx);
@@ -764,7 +773,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, motion: bool) -> 
                     let radius = views::radius(&sheet, h);
                     p.fill(folder, radius, st.pal.tint.0.alpha(1.0));
                     glass(p, st, folder, radius);
-                    view(p, st, ctx, &sheet, folder, motion);
+                    view(p, st, ctx, &sheet, folder, 0.0);
                 }
             }
         }
