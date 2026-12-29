@@ -2,7 +2,7 @@
 use crate::config::Agents;
 use crate::date::{Date, DAY};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// A failed agent stays highlighted on the bar for this long.
 pub const RECENT_FAILED: i64 = 30 * 60;
@@ -559,6 +559,90 @@ pub fn apply_codex_titles(agents: &mut [Agent], index: &str) {
     }
 }
 
+/// Desktop reports some approvals only in the renderer and app-server logs.
+/// A response has a request id but no conversation id. Never keep its contents.
+#[derive(Debug, PartialEq)]
+pub struct CodexReview {
+    pub at: i64,
+    pub request: u64,
+    pub prompt: Option<(String, Phase)>,
+}
+
+impl CodexReview {
+    pub fn parse(line: &str) -> Option<Self> {
+        let (time, msg) = line.split_once(" info ")?;
+        let field = |key| msg.split_ascii_whitespace().find_map(|part| part.strip_prefix(key));
+        let (id, phase) = if msg.starts_with("[electron-message-handler] [windows-review-request] reveal requested ") {
+            if field("hostId=") != Some("local") {
+                return None;
+            }
+            let phase = match field("method=")? {
+                "item/tool/requestUserInput" => Phase::Question,
+                "mcpServer/elicitation/request" | "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" | "item/permissions/requestApproval" => Phase::Approval,
+                _ => return None,
+            };
+            (field("requestId=")?, Some(phase))
+        } else if msg.starts_with("[electron-message-handler] [desktop-notifications] show notification ") {
+            let phase = match field("kind=")? {
+                "permission" => Phase::Approval,
+                "question" => Phase::Question,
+                _ => return None,
+            };
+            (field("requestId=")?, Some(phase))
+        } else if msg.starts_with("[host-app-server-manager] Sending server response ") {
+            (field("id=")?, None)
+        } else {
+            return None;
+        };
+        // Async questions have requestId=undefined. Their answers are user messages.
+        let request = id.parse().ok()?;
+        let prompt = match phase {
+            Some(p) => Some((field("conversationId=")?.to_owned(), p)),
+            None => None,
+        };
+        Some(Self { at: parse_timestamp(time), request, prompt })
+    }
+}
+
+/// Other tools can finish while a prompt is still open. Only a matching
+/// result, a reply from the user or a turn boundary dismisses the prompt.
+#[derive(Default)]
+struct Prompts {
+    calls: HashMap<String, Phase>,
+    async_question: bool,
+}
+
+impl Prompts {
+    fn ask(&mut self, id: &Value, phase: Phase) {
+        self.calls.insert(id.as_str().unwrap_or_default().into(), phase);
+    }
+
+    fn answered(&mut self, id: &Value) {
+        self.calls.remove(id.as_str().unwrap_or_default());
+    }
+
+    fn clear(&mut self) {
+        self.calls.clear();
+        self.async_question = false;
+    }
+
+    fn phase(&self) -> Phase {
+        self.calls.values().copied().max_by_key(|p| p.rank()).unwrap_or(if self.async_question { Phase::Question } else { Phase::Working })
+    }
+}
+
+// A user can leave a question open much longer than the ordinary activity
+// timeout. Still let an abandoned rollout expire when the client disappears.
+fn quiet_limit(phase: Phase, pid: u32, closed: i64) -> i64 {
+    if pid == 0 {
+        closed
+    } else if phase.waits() {
+        PANEL_RECENT
+    } else {
+        300
+    }
+}
+
 /// Read live status from a Codex CLI / VS Code session rollout `.jsonl`.
 /// Returns `None` for sessions originated by T3 Code (already tracked via SQLite).
 pub fn codex_session(jsonl: &str, fallback_id: &str, mtime: i64, now: i64, pid: u32) -> Option<Agent> {
@@ -567,6 +651,7 @@ pub fn codex_session(jsonl: &str, fallback_id: &str, mtime: i64, now: i64, pid: 
     let mut title = String::new();
     let mut tool = "Codex".to_string();
     let mut phase = Phase::Idle;
+    let mut prompts = Prompts::default();
     let mut updated = mtime;
     let mut any_turn = false;
     for line in jsonl.lines() {
@@ -602,25 +687,35 @@ pub fn codex_session(jsonl: &str, fallback_id: &str, mtime: i64, now: i64, pid: 
             "response_item" => {
                 let Some(p) = payload else { continue };
                 let ptype = p.get("type").and_then(Value::as_str).unwrap_or_default();
+                let call = &p["call_id"];
+                match ptype {
+                    "function_call" => match p["name"].as_str() {
+                        Some("request_user_input") => prompts.ask(call, Phase::Question),
+                        Some("request_permissions") => prompts.ask(call, Phase::Approval),
+                        // The immediate output acknowledges delivery, not the user's answer.
+                        Some("request_user_input_async") => prompts.async_question = true,
+                        _ => {}
+                    },
+                    "function_call_output" | "custom_tool_call_output" => prompts.answered(call),
+                    "message" if p["role"] == "user" => prompts.async_question = false,
+                    _ => {}
+                }
                 let is_final = ptype == "message" && p.get("phase").and_then(Value::as_str) == Some("final_answer");
                 if !ptype.is_empty() && !is_final {
                     any_turn = true;
-                    if !phase.waits() {
-                        phase = Phase::Working;
-                    }
+                    phase = prompts.phase();
                 }
             }
             "token_usage_record" => {
                 any_turn = true;
-                if !phase.waits() {
-                    phase = Phase::Working;
-                }
+                phase = prompts.phase();
             }
             "event_msg" => {
                 let Some(p) = payload else { continue };
                 match p.get("type").and_then(Value::as_str).unwrap_or_default() {
-                    "user_message" => {
+                    "user_message" | "task_started" => {
                         any_turn = true;
+                        prompts.clear();
                         phase = Phase::Working;
                         if title.is_empty() {
                             if let Some(msg) = p.get("message").and_then(Value::as_str) {
@@ -628,26 +723,40 @@ pub fn codex_session(jsonl: &str, fallback_id: &str, mtime: i64, now: i64, pid: 
                             }
                         }
                     }
-                    "task_started" | "item_completed" | "agent_reasoning" | "agent_message" | "exec_command_begin" | "exec_command_end" | "patch_apply_begin" | "patch_apply_end" | "token_count" => {
+                    "item_completed" => {
                         any_turn = true;
-                        if !phase.waits() {
-                            phase = Phase::Working;
+                        let item = &p["item"];
+                        if item["type"] == "AgentMessage" && item["questions"].as_array().is_some_and(|q| !q.is_empty()) {
+                            prompts.async_question = true;
+                        } else if item["type"] == "UserMessage" {
+                            prompts.async_question = false;
+                        } else if matches!(item["type"].as_str(), Some("CommandExecution" | "FileChange")) {
+                            prompts.answered(&item["id"]);
                         }
+                        phase = prompts.phase();
                     }
-                    "request_user_input" => {
+                    "exec_command_begin" | "patch_apply_begin" | "exec_command_end" | "patch_apply_end" => {
                         any_turn = true;
-                        phase = Phase::Question;
+                        prompts.answered(&p["call_id"]);
+                        phase = prompts.phase();
                     }
-                    "exec_approval_request" | "apply_patch_approval_request" => {
+                    "agent_reasoning" | "agent_message" | "token_count" => {
                         any_turn = true;
-                        phase = Phase::Approval;
+                        phase = prompts.phase();
+                    }
+                    "request_user_input" | "exec_approval_request" | "apply_patch_approval_request" | "request_permissions" => {
+                        any_turn = true;
+                        prompts.ask(&p["call_id"], if p["type"] == "request_user_input" { Phase::Question } else { Phase::Approval });
+                        phase = prompts.phase();
                     }
                     "task_complete" => {
                         any_turn = true;
+                        prompts.clear();
                         phase = Phase::Done;
                     }
                     "turn_aborted" => {
                         any_turn = true;
+                        prompts.clear();
                         phase = Phase::Idle;
                     }
                     _ => {}
@@ -660,7 +769,7 @@ pub fn codex_session(jsonl: &str, fallback_id: &str, mtime: i64, now: i64, pid: 
         return None;
     }
     // A crashed or closed session can leave mid-turn events without `task_complete`.
-    let max_quiet = if pid != 0 { 300 } else { 120 };
+    let max_quiet = quiet_limit(phase, pid, 120);
     if phase.active() && now > 0 && now.saturating_sub(updated) > max_quiet {
         phase = Phase::Idle;
     }
@@ -688,6 +797,7 @@ pub fn claude_session(jsonl: &str, fallback_id: &str, fallback_project: &str, mt
     let mut project = fallback_project.to_string();
     let mut title = String::new();
     let mut phase = Phase::Idle;
+    let mut prompts = Prompts::default();
     let mut updated = mtime;
     let mut any_turn = false;
     for line in jsonl.lines() {
@@ -711,7 +821,15 @@ pub fn claude_session(jsonl: &str, fallback_id: &str, fallback_project: &str, mt
                     continue;
                 }
                 any_turn = true;
-                phase = Phase::Working;
+                let content = &v["message"]["content"];
+                if let Some(items) = content.as_array().filter(|items| items.iter().any(|i| i["type"] == "tool_result")) {
+                    for item in items {
+                        prompts.answered(&item["tool_use_id"]);
+                    }
+                } else {
+                    prompts.clear();
+                }
+                phase = prompts.phase();
                 if title.is_empty() {
                     if let Some(txt) = extract_claude_user_text(v.pointer("/message/content")) {
                         title = short_title(&txt);
@@ -720,24 +838,34 @@ pub fn claude_session(jsonl: &str, fallback_id: &str, fallback_project: &str, mt
             }
             "progress" => {
                 any_turn = true;
-                phase = Phase::Working;
+                phase = prompts.phase();
             }
             "assistant" => {
                 any_turn = true;
                 let stop = v.pointer("/message/stop_reason").and_then(Value::as_str).unwrap_or_default();
-                phase = match stop {
-                    "end_turn" | "max_tokens" | "stop_sequence" => Phase::Done,
-                    "tool_use" | "" => Phase::Working,
-                    _ => Phase::Done,
-                };
+                if matches!(stop, "tool_use" | "") {
+                    for item in v["message"]["content"].as_array().into_iter().flatten().filter(|i| i["type"] == "tool_use") {
+                        match item["name"].as_str() {
+                            Some("AskUserQuestion") => prompts.ask(&item["id"], Phase::Question),
+                            Some("ExitPlanMode") => prompts.ask(&item["id"], Phase::Approval),
+                            _ => {}
+                        }
+                    }
+                    phase = prompts.phase();
+                } else {
+                    prompts.clear();
+                    phase = Phase::Done;
+                }
             }
             "system" => match v.get("subtype").and_then(Value::as_str).unwrap_or_default() {
                 "turn_duration" => {
                     any_turn = true;
+                    prompts.clear();
                     phase = Phase::Done;
                 }
                 "error" | "api_error" => {
                     any_turn = true;
+                    prompts.clear();
                     phase = Phase::Failed;
                 }
                 _ => {}
@@ -748,7 +876,7 @@ pub fn claude_session(jsonl: &str, fallback_id: &str, fallback_project: &str, mt
     if !any_turn {
         return None;
     }
-    let max_quiet = if pid != 0 { 300 } else { 90 };
+    let max_quiet = quiet_limit(phase, pid, 90);
     if phase.active() && now > 0 && now.saturating_sub(updated) > max_quiet {
         phase = Phase::Idle;
     }
@@ -799,6 +927,7 @@ pub fn copilot_session(events_jsonl: &str, workspace_yaml: &str, fallback_id: &s
     }
     let mut id = fallback_id.to_string();
     let mut phase = Phase::Idle;
+    let mut prompts = Prompts::default();
     let mut updated = mtime;
     let mut any_turn = false;
     for line in events_jsonl.lines() {
@@ -813,9 +942,11 @@ pub fn copilot_session(events_jsonl: &str, workspace_yaml: &str, fallback_id: &s
             id = sid.to_string();
         }
         let kind = v.get("type").and_then(Value::as_str).unwrap_or_default();
+        let data = &v["data"];
         match kind {
             "user.message" => {
                 any_turn = true;
+                prompts.clear();
                 phase = Phase::Working;
                 if title.is_empty() {
                     if let Some(msg) = v.pointer("/data/content").and_then(Value::as_str) {
@@ -825,22 +956,29 @@ pub fn copilot_session(events_jsonl: &str, workspace_yaml: &str, fallback_id: &s
             }
             "assistant.turn_start" | "tool.execution_start" => {
                 any_turn = true;
-                phase = Phase::Working;
+                if matches!(data["toolName"].as_str(), Some("ask_user" | "exit_plan_mode")) {
+                    prompts.ask(&data["toolCallId"], Phase::Question);
+                }
+                phase = prompts.phase();
             }
-            "permission.request" => {
+            "permission.request" | "permission.requested" | "user_input.request" => {
                 any_turn = true;
-                phase = Phase::Approval;
+                prompts.ask(&data["requestId"], if kind == "user_input.request" { Phase::Question } else { Phase::Approval });
+                phase = prompts.phase();
             }
-            "user_input.request" => {
+            "permission.completed" | "user_input.completed" | "tool.execution_complete" => {
                 any_turn = true;
-                phase = Phase::Question;
+                prompts.answered(if kind == "tool.execution_complete" { &data["toolCallId"] } else { &data["requestId"] });
+                phase = prompts.phase();
             }
             "assistant.turn_end" | "session.idle" => {
                 any_turn = true;
+                prompts.clear();
                 phase = Phase::Done;
             }
             "session.error" => {
                 any_turn = true;
+                prompts.clear();
                 phase = Phase::Failed;
             }
             _ => {}
@@ -849,7 +987,7 @@ pub fn copilot_session(events_jsonl: &str, workspace_yaml: &str, fallback_id: &s
     if !any_turn {
         return None;
     }
-    let max_quiet = if pid != 0 { 300 } else { 120 };
+    let max_quiet = quiet_limit(phase, pid, 120);
     if phase.active() && now > 0 && now.saturating_sub(updated) > max_quiet {
         phase = Phase::Idle;
     }
@@ -1299,6 +1437,58 @@ mod tests {
         );
         assert_eq!(rows[0].title, "New title");
         assert_eq!(rows[1].title, fallback);
+    }
+
+    #[test]
+    fn codex_prompts_follow_their_own_result_and_turn() {
+        let phase = |s: &str| codex_session(s, "one", 100, 105, 10).unwrap().phase;
+        let approval = r#"{"type":"event_msg","payload":{"type":"exec_approval_request","call_id":"a"}}"#;
+        let ask = r#"{"type":"response_item","payload":{"type":"function_call","name":"request_user_input","call_id":"q"}}"#;
+        let started = r#"{"type":"event_msg","payload":{"type":"exec_command_begin","call_id":"a"}}"#;
+        let answer = r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"q"}}"#;
+        assert_eq!(phase(approval), Phase::Approval);
+        assert_eq!(phase(ask), Phase::Question);
+        assert_eq!(phase(&format!("{approval}\n{ask}\n{answer}")), Phase::Approval);
+        assert_eq!(phase(&format!("{ask}\n{approval}\n{started}")), Phase::Question);
+        assert_eq!(phase(&format!("{ask}\n{approval}\n{started}\n{answer}")), Phase::Working);
+        for (event, expected) in [("turn_aborted", Phase::Idle), ("task_complete", Phase::Done), ("task_started", Phase::Working)] {
+            assert_eq!(phase(&format!("{ask}\n{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"{event}\"}}}}")), expected);
+        }
+        let escalated = r#"{"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"sandbox_permissions\":\"require_escalated\"}"}}"#;
+        assert_eq!(phase(escalated), Phase::Working, "an automatic review is not a request to the user");
+    }
+
+    #[test]
+    fn codex_async_delivery_is_not_an_answer() {
+        let ask = r#"{"type":"response_item","payload":{"type":"function_call","name":"request_user_input_async","call_id":"q"}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","questions":[{"title":"Which?","options":["A","B"]}]}}}
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"q","output":"{\"accepted\":true}"}}
+{"type":"event_msg","payload":{"type":"token_count"}}"#;
+        assert_eq!(codex_session(ask, "a", 100, 700, 42).unwrap().phase, Phase::Question);
+        assert_eq!(codex_session(ask, "a", 100, 700, 0).unwrap().phase, Phase::Idle);
+        let answer = r#"{"type":"response_item","payload":{"type":"message","role":"user"}}"#;
+        assert_eq!(codex_session(&format!("{ask}\n{answer}"), "a", 100, 101, 42).unwrap().phase, Phase::Working);
+        let approval = r#"{"type":"event_msg","payload":{"type":"apply_patch_approval_request","call_id":"p"}}"#;
+        assert_eq!(codex_session(&format!("{ask}\n{approval}\n{answer}"), "a", 100, 101, 42).unwrap().phase, Phase::Approval);
+    }
+
+    #[test]
+    fn cli_prompts_ignore_unrelated_tool_results() {
+        let claude = |s: &str| claude_session(s, "c", "", 100, 101, 1).unwrap().phase;
+        let ask = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"q","name":"AskUserQuestion"}],"stop_reason":"tool_use"}}
+{"type":"progress"}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"other"}]}}"#;
+        assert_eq!(claude(ask), Phase::Question);
+        assert_eq!(claude(&ask.replace("AskUserQuestion", "ExitPlanMode")), Phase::Approval);
+        assert_eq!(claude(&ask.replace("other", "q")), Phase::Working);
+        let copilot = |s: &str| copilot_session(s, "", "c", 100, 101, 1).unwrap().phase;
+        let asks = r#"{"type":"permission.requested","data":{"requestId":"p"}}
+{"type":"tool.execution_start","data":{"toolCallId":"q","toolName":"ask_user"}}"#;
+        let yes = r#"{"type":"permission.completed","data":{"requestId":"p"}}"#;
+        let reply = r#"{"type":"tool.execution_complete","data":{"toolCallId":"q"}}"#;
+        assert_eq!(copilot(asks), Phase::Approval);
+        assert_eq!(copilot(&format!("{asks}\n{yes}")), Phase::Question);
+        assert_eq!(copilot(&format!("{asks}\n{yes}\n{reply}")), Phase::Working);
     }
 
     #[test]

@@ -524,13 +524,7 @@ fn service_card(ui: &mut Ui, r: Rect, s: &ServiceStatus, items: &[&Agent], now: 
     ui.p.circle(dot.cx(), dot.cy(), 4.2, col);
     h.cut_left(7.0);
     let state = service_state(s);
-    let state_col = match s.phase {
-        Phase::Question | Phase::Approval => c.warn,
-        Phase::Working => c.accent,
-        Phase::Failed => c.bad,
-        Phase::Done => c.good,
-        Phase::Idle => c.faint,
-    };
+    let state_col = if s.phase == Phase::Idle { c.faint } else { col };
     let sw = ui.p.measure(&state, 12.0, if s.phase.active() { 600 } else { 400 }).min(h.w * 0.6) + 4.0;
     ui.right(&state, h.cut_right(sw), 12.0, if s.phase.active() { 600 } else { 400 }, state_col);
     let name = if s.label == "Other" { tr("Other") } else { s.label.as_str() };
@@ -545,11 +539,13 @@ fn service_card(ui: &mut Ui, r: Rect, s: &ServiceStatus, items: &[&Agent], now: 
         let label = format!("{}: {status}", a.title);
         let spot = ui.spot(row, &label, 10.0, act);
         if !a.title.is_empty() {
-            spot.tip = Some(if unread { label } else { a.title.clone() });
+            spot.tip = Some(if unread || a.phase.waits() { label } else { a.title.clone() });
         }
         let mut inner = row.inset(6.0, 3.0);
         let d = inner.cut_left(14.0);
-        if !unread {
+        if a.phase.waits() {
+            ui.p.icon(prompt_icon(a.phase), rect(d.x, d.y + 2.0, 14.0, 14.0), 12.0, phase_color(&c, a.phase));
+        } else if !unread {
             ui.p.circle(d.cx(), d.y + 10.0, 3.2, phase_color(&c, a.phase));
         }
         inner.cut_left(4.0);
@@ -565,20 +561,24 @@ fn service_card(ui: &mut Ui, r: Rect, s: &ServiceStatus, items: &[&Agent], now: 
         }
         let title_text = if a.title.is_empty() { a.source_name() } else { a.title.as_str() };
         ui.text(title_text, top, 13.0, if a.phase.active() || unread { 600 } else { 400 }, c.text);
-        let sub = [doing(a.phase), a.project.as_str(), a.source_name()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
-        let sub_col = if a.phase.waits() {
-            c.warn
-        } else if a.phase == Phase::Failed {
-            c.bad
+        let mut sub = inner.cut_top(16.0);
+        let status = if a.phase.waits() {
+            let color = phase_color(&c, a.phase);
+            let text = doing(a.phase);
+            let width = (ui.p.measure(text, 11.5, 600) + 14.0).min(sub.w);
+            let badge = sub.cut_left(width);
+            ui.p.fill(badge, 8.0, color.alpha(0.15));
+            ui.text(text, badge.inset(6.0, 0.0), 11.5, 600, color);
+            sub.cut_left(6.0);
+            ""
         } else {
-            c.dim
+            doing(a.phase)
         };
+        let metadata = [status, a.project.as_str(), a.source_name()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
+        ui.text(&metadata, sub, 11.5, 400, if a.phase == Phase::Failed { c.bad } else { c.dim });
         if has_detail {
-            ui.text(&sub, inner.cut_top(16.0), 11.5, 400, sub_col);
             let detail_col = if a.phase.waits() { c.text } else { c.faint };
             ui.text(&a.detail, inner, 11.5, 400, detail_col);
-        } else {
-            ui.text(&sub, inner, 11.5, 400, sub_col);
         }
     }
 }

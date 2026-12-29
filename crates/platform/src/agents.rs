@@ -12,6 +12,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 
+mod reviews;
+
 /// The folder of T3 Code.
 pub fn root() -> Option<PathBuf> {
     std::env::var_os("T3CODE_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".t3")))
@@ -382,7 +384,15 @@ const CODEX_THREADS: &CStr = c"
     WHERE t.archived = 0 AND (t.thread_source IS NULL OR t.thread_source = 'user')
       AND (t.updated_at >= ?1 OR r.first_unread_turn IS NOT NULL)
     ORDER BY t.updated_at DESC";
-const CODEX_TURN: &CStr = c"SELECT status FROM thread_turns WHERE thread_id = ?1 ORDER BY rollout_ordinal DESC LIMIT 1";
+const CODEX_TURN: &CStr = c"SELECT status, started_at FROM thread_turns WHERE thread_id = ?1 ORDER BY rollout_ordinal DESC LIMIT 1";
+
+// An async question can scroll out of the rollout tail while other tools keep
+// running. Only a later user message in the same turn answers it.
+const CODEX_INPUT: &CStr = c"
+    SELECT item_type FROM thread_items
+    WHERE thread_id = ?1 AND turn_id = (SELECT turn_id FROM thread_turns WHERE thread_id = ?1 ORDER BY rollout_ordinal DESC LIMIT 1)
+      AND (item_type = 'userMessage' OR (item_type = 'agentMessage' AND json_array_length(item_json, '$.questions') > 0))
+    ORDER BY rollout_ordinal DESC LIMIT 1";
 
 fn indexed_rollout(root: &Path, id: &str, path: &str) -> Option<PathBuf> {
     let path = Path::new(path.strip_prefix(r"\\?\").unwrap_or(path));
@@ -440,6 +450,7 @@ fn desktop_codex(root: &Path, cutoff: i64, ts: i64, pid: u32, skip: &HashSet<Str
     let home = root.parent()?;
     let threads = Db::open(&home.join("state_5.sqlite"))?.rows(CODEX_THREADS, cutoff)?;
     let history = Db::open(&home.join("thread_history_1.sqlite"));
+    let reviews = std::cell::OnceCell::new();
     let mut list = Vec::new();
     for row in threads {
         let [id, path, updated, receipt, title, cwd] = row.as_slice() else { continue };
@@ -454,15 +465,32 @@ fn desktop_codex(root: &Path, cutoff: i64, ts: i64, pid: u32, skip: &HashSet<Str
         };
         // Paginated chats can lack a local rollout. Check the last turn, since
         // an older unread response can coexist with a new run in the same chat.
-        let status = unread.and_then(|_| history.as_ref()?.rows_text(CODEX_TURN, id)?.pop()?.pop());
-        if status.as_deref() == Some("completed") {
+        let turn = history.as_ref().and_then(|db| db.rows_text(CODEX_TURN, id)?.pop());
+        let (status, start) = match turn.as_deref() {
+            Some([status, start]) => (Some(status.as_str()), start.parse::<i64>().ok()),
+            _ => (None, None),
+        };
+        let phase = match status {
+            Some("completed") if unread.is_some() => Some(Phase::Done),
+            Some("inProgress") if pid != 0 && updated_at >= cutoff => {
+                let prompts = reviews.get_or_init(|| reviews::pending(cutoff, ts));
+                if let Some((_, phase)) = prompts.get(id).filter(|(at, _)| start.is_some_and(|s| *at >= s)) {
+                    Some(*phase)
+                } else {
+                    let last = history.as_ref().and_then(|db| db.rows_text(CODEX_INPUT, id)?.pop()?.pop());
+                    (last.as_deref() == Some("agentMessage")).then_some(Phase::Question)
+                }
+            }
+            _ => None,
+        };
+        if let Some(phase) = phase {
             list.push(Agent {
                 id: id.clone(),
                 title: agents::short_title(title),
                 project: agents::path_name(cwd),
                 detail: String::new(),
                 run: String::new(),
-                phase: Phase::Done,
+                phase,
                 unread,
                 service: Service::OpenAi,
                 provider: Service::OpenAi.name().into(),
@@ -476,18 +504,41 @@ fn desktop_codex(root: &Path, cutoff: i64, ts: i64, pid: u32, skip: &HashSet<Str
         if &agent.id != id {
             continue;
         }
-        if agent.phase == Phase::Done && status.is_some() {
-            // The previous completion can still be the last item in the file.
-            agent.phase = match status.as_deref() {
-                Some("inProgress") if ts.saturating_sub(updated_at) <= 300 => Phase::Working,
-                Some("failed") => Phase::Failed,
-                _ => Phase::Idle,
-            };
-        }
+        // The rollout may still end with the previous result or an old prompt.
+        agent.phase = match (status, agent.phase) {
+            (Some("completed"), Phase::Question | Phase::Approval) => Phase::Done,
+            (Some("failed"), Phase::Question | Phase::Approval | Phase::Done) => Phase::Failed,
+            (Some("interrupted"), Phase::Question | Phase::Approval | Phase::Done) => Phase::Idle,
+            (Some("inProgress"), Phase::Done) if ts.saturating_sub(updated_at) <= 300 => Phase::Working,
+            (Some(s), Phase::Done) if s != "completed" => Phase::Idle,
+            (_, phase) => phase,
+        };
         agent.unread = unread;
         list.push(agent);
     }
     Some(list)
+}
+
+#[test]
+fn codex_questions_end_at_a_reply_or_new_turn() {
+    let db = Db::open(Path::new(":memory:")).unwrap();
+    let query = std::ffi::CString::new(format!(
+        r#"WITH thread_turns(thread_id, turn_id, started_at, rollout_ordinal) AS (VALUES
+            ('asks', 'a', 1, 1), ('reply', 'b', 2, 1), ('again', 'c', 3, 1), ('again', 'd', 4, 9)),
+        thread_items(thread_id, turn_id, item_type, item_json, rollout_ordinal) AS (VALUES
+            ('asks', 'a', 'agentMessage', '{{"questions":[{{"options":["A","B"]}}]}}', 2),
+            ('asks', 'a', 'agentMessage', '{{"questions":[]}}', 3),
+            ('asks', 'a', 'commandExecution', '{{}}', 4),
+            ('reply', 'b', 'agentMessage', '{{"questions":[{{}}]}}', 2),
+            ('reply', 'b', 'userMessage', '{{}}', 3),
+            ('again', 'c', 'agentMessage', '{{"questions":[{{}}]}}', 2))
+        {}"#,
+        CODEX_INPUT.to_str().unwrap()
+    ))
+    .unwrap();
+    assert_eq!(db.rows_text(&query, "asks").unwrap(), [["agentMessage"]]);
+    assert_eq!(db.rows_text(&query, "reply").unwrap(), [["userMessage"]]);
+    assert!(db.rows_text(&query, "again").unwrap().is_empty());
 }
 
 #[test]
@@ -510,13 +561,13 @@ fn codex_receipts_keep_old_unread_results_and_exclude_helpers() {
     let rows = db.rows(&query, 10).unwrap();
     assert_eq!(rows, [["recent", "", "12", "0", "Same", ""], ["old", "", "1", "1", "Same", ""]]);
     let turns = std::ffi::CString::new(format!(
-        "WITH thread_turns(thread_id, status, rollout_ordinal) AS (VALUES
-            ('old', 'completed', 10), ('old', 'inProgress', 12), ('other', 'completed', 13))
+        "WITH thread_turns(thread_id, status, rollout_ordinal, started_at) AS (VALUES
+            ('old', 'completed', 10, 20), ('old', 'inProgress', 12, 24), ('other', 'completed', 13, 26))
          {}",
         CODEX_TURN.to_str().unwrap()
     ))
     .unwrap();
-    assert_eq!(db.rows_text(&turns, "old").unwrap(), [["inProgress"]]);
+    assert_eq!(db.rows_text(&turns, "old").unwrap(), [["inProgress", "24"]]);
 }
 
 #[test]

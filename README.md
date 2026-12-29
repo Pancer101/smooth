@@ -59,6 +59,11 @@ this pace. The numbers come from what other programs keep on your computer: [T3 
 **Agents.** If you let several of them work in T3 Code, the pill can tell you when one is done, has a question or needs your
 permission, and a click opens that thread. Off until you switch it on under *Notifications*.
 
+On the **AI limits** island, a shield counts tasks waiting for approval, a question mark counts those waiting for an
+answer, and a blue dot counts unread results. Click the counts to see the tasks in **Agents**. You answer in the
+original app. With *Outside T3 Code* on, Smooth also checks local session files and reads request and response events
+from Codex Desktop logs while a turn is running.
+
 **Quick settings** hold Wi-Fi, Bluetooth, sound output, a volume for every app, brightness (external monitors too), power
 mode, colour picker, night light, and the icons other programs keep in the notification area.
 

@@ -105,6 +105,23 @@ fn unread_summary(count: usize) -> String {
     format!("{}  {count}", tr("Unread results"))
 }
 
+fn agent_badges(st: &State) -> [(Phase, usize); 3] {
+    let count = |phase| st.agents.iter().flatten().filter(|a| a.phase == phase).count();
+    [(Phase::Approval, count(Phase::Approval)), (Phase::Question, count(Phase::Question)), (Phase::Done, st.unread_completions())]
+}
+
+fn badge_summary(badges: &[(Phase, usize)]) -> String {
+    badges.iter().filter(|(_, n)| *n > 0).map(|&(phase, n)| if phase == Phase::Done { unread_summary(n) } else { format!("{}  {n}", doing(phase)) }).collect::<Vec<_>>().join(" · ")
+}
+
+pub(super) fn prompt_icon(phase: Phase) -> char {
+    if phase == Phase::Approval {
+        g::SHIELD
+    } else {
+        g::HELP
+    }
+}
+
 /// What an island says, in words.
 fn detail(st: &State, i: Island) -> String {
     let s = &st.stats;
@@ -123,10 +140,7 @@ fn detail(st: &State, i: Island) -> String {
             for s in agent_summary(st.agents.as_deref().unwrap_or(&[]), utc(st)).iter().filter(|s| s.phase.active() || s.phase == Phase::Failed) {
                 lines.push(format!("{}: {}", s.label, service_state(s)));
             }
-            let unread = st.unread_completions();
-            if unread > 0 {
-                lines.push(unread_summary(unread));
-            }
+            lines.push(badge_summary(&agent_badges(st)));
             lines.retain(|line| !line.is_empty());
             lines.join(" · ")
         }
@@ -447,7 +461,8 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Ai => {
             let mut any = false;
             let cfg = &st.cfg.ai;
-            let unread = st.unread_completions();
+            let badges = agent_badges(st);
+            let show_badges = badges.iter().any(|(_, n)| *n > 0);
             if cfg.detail == Detail::Rings && on_bar(st).next().is_some() {
                 // One small thing, quiet until a limit is nearly used up. The rest is a click away.
                 f.x = (f.h - 24.0) / 2.0;
@@ -457,7 +472,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                         ui.p.ring(r.cx(), r.cy(), 10.6 - 3.7 * i as f32, 2.3, cfg.shown(v), if v > 0.8 { load_color(&c, v) } else { c.dim }, load_track(&c, v));
                     }
                 });
-                if unread == 0 {
+                if !show_badges {
                     f.x += (f.h - 24.0) / 2.0;
                     return;
                 }
@@ -489,18 +504,25 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.text(tr("AI limits"), 12.5, 400, c.dim);
                 }
             }
-            if unread > 0 {
+            if show_badges {
                 f.gap(9.0);
                 let from = f.x;
                 f.add(1.0, |ui, r| ui.p.fill(r.center(1.0, 16.0), 0.5, c.track));
-                f.gap(9.0);
-                f.add(8.0, |ui, r| unread_dot(ui, r.cx(), r.cy()));
-                f.gap(6.0);
-                f.sized(&unread.to_string(), "8", 13.0, 600, c.text);
+                for (phase, n) in badges.into_iter().filter(|(_, n)| *n > 0) {
+                    f.gap(9.0);
+                    if phase.waits() {
+                        f.icon(prompt_icon(phase), 14.0, phase_color(&c, phase));
+                        f.gap(4.0);
+                    } else {
+                        f.add(8.0, |ui, r| unread_dot(ui, r.cx(), r.cy()));
+                        f.gap(6.0);
+                    }
+                    f.sized(&n.to_string(), "8", 13.0, 600, c.text);
+                }
                 if let Some(ui) = &mut f.ui {
                     let s = ui.spot(rect(from, 3.0, f.x - from + 11.0, f.h - 6.0), tr("Agents"), 16.0, Act::AiTab(AiTab::Agents));
                     s.alt = Act::Open(What::Menu(Menu::Bar));
-                    s.detail = unread_summary(unread);
+                    s.detail = badge_summary(&badges);
                     s.tip = Some(s.detail.clone());
                 }
             }
@@ -628,7 +650,20 @@ pub fn doing(p: Phase) -> &'static str {
 /// Colour for an agent or service phase.
 pub fn phase_color(c: &Palette, p: Phase) -> Color {
     match p {
-        Phase::Question | Phase::Approval => c.warn,
+        Phase::Approval => {
+            if c.dark {
+                c.good
+            } else {
+                c.good.mix(c.text, 0.32)
+            }
+        }
+        Phase::Question => {
+            if c.dark {
+                c.warn
+            } else {
+                c.warn.mix(c.text, 0.18)
+            }
+        }
         Phase::Working => c.accent,
         Phase::Failed => c.bad,
         Phase::Done => c.good,
@@ -933,8 +968,13 @@ mod tests {
             task("unknown", Phase::Done, None),
             task("working", Phase::Working, Some(true)),
             task("approval", Phase::Approval, Some(true)),
+            task("question", Phase::Question, None),
             task("failed", Phase::Failed, Some(true)),
         ]);
+        assert_eq!(agent_badges(&st), [(Phase::Approval, 1), (Phase::Question, 1), (Phase::Done, 2)]);
+        for phase in [Phase::Approval, Phase::Question] {
+            assert!(detail(&st, Island::Ai).contains(doing(phase)));
+        }
         assert_eq!(st.unread_completions(), 2);
         assert!(detail(&st, Island::Ai).contains(&unread_summary(2)));
         st.agents.as_mut().unwrap()[0].unread = Some(false);
@@ -942,6 +982,7 @@ mod tests {
         st.agents.as_mut().unwrap()[1].unread = Some(false);
         assert_eq!(st.unread_completions(), 0);
         assert!(!detail(&st, Island::Ai).contains(tr("Unread results")));
+        assert_eq!(agent_badges(&st), [(Phase::Approval, 1), (Phase::Question, 1), (Phase::Done, 0)]);
     }
 
     #[test]
