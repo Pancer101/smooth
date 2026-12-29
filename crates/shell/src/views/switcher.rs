@@ -1,8 +1,10 @@
 //! Alt+Tab: live pictures of every window, numbered, filtered by typing.
 use crate::state::*;
 use crate::ui::*;
+use smooth_compose::{Align, Painter};
+use smooth_core::color::Palette;
 use smooth_core::i18n::tr;
-use smooth_core::rect;
+use smooth_core::{rect, Rect};
 
 const PAD: f32 = 16.0;
 const HEAD: f32 = 32.0;
@@ -71,27 +73,47 @@ pub fn draw(ui: &mut Ui) {
         let s = ui.spot(r, &win.title, 16.0, Act::Window(*hwnd));
         s.role = Role::Radio(on);
         // Where pointing does not choose, it still has to show what a click would hit.
+        s.alt = Act::CloseWindow(*hwnd);
         s.glow = st.cfg.switcher.by_click.then_some(16.0);
-        let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
-        ui.picture(&IconRef::App(id.clone()), t.cut_left(18.0).center(17.0, 17.0));
-        t.cut_left(7.0);
-        if st.pointed == Some(*hwnd) {
+        let hovered = st.pointed == Some(*hwnd);
+        if hovered {
+            let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
             close = Some((t.cut_right(24.0).center(24.0, 24.0), format!("{} {}", tr("Close"), win.title), *hwnd));
-        } else if i < 9 {
-            ui.center(&(i + 1).to_string(), t.cut_right(18.0), 11.0, 600, c.faint);
         }
-        ui.text(&win.title, t, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
-        let shot = rect(r.x + 7.0, r.y + 30.0, r.w - 14.0, r.h - 37.0);
-        ui.plate(shot, 11.0, c.card);
-        if win.minimized {
-            // The window manager keeps the last picture of it, which covers this. One that was never open has none.
-            ui.picture(&IconRef::App(id), shot.center(48.0, 48.0));
-        }
+        let t = Tile { icon: st.app_icon(&id), app: st.app_name(&id), title: win.title.clone(), number: (!hovered && i < 9).then_some(i + 1), on, minimized: win.minimized, hovered };
+        ui.out.sprites.push(Sprite { key: format!("tile:{hwnd}"), r, draw: Drawn::Tile(t), badge: None, magnify: false, pose: None });
+        let shot = shot(r);
         ui.out.thumbs.push((*hwnd, shot));
     }
     // Behind all the others, which keep their numbers while the pointer goes from one to the next.
     if let Some((r, label, hwnd)) = close {
         ui.icon_button(r, g::CLOSE, &label, Act::CloseWindow(hwnd));
+    }
+}
+
+fn shot(r: Rect) -> Rect {
+    rect(r.x + 7.0, r.y + 30.0, r.w - 14.0, r.h - 37.0)
+}
+pub fn tile(p: &Painter, c: &Palette, w: &Tile, r: Rect) {
+    let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
+    let icon = |r: Rect| match &w.icon {
+        Some(b) => p.image_fit(b, r, 1.0),
+        None => letter(p, c, &w.app, r),
+    };
+    icon(t.cut_left(18.0).center(17.0, 17.0));
+    t.cut_left(7.0);
+    if w.hovered {
+        t.cut_right(24.0);
+    }
+    if let Some(n) = w.number {
+        p.text(&n.to_string(), t.cut_right(18.0), Ui::style(11.0, 600, c.faint, Align::Center));
+    }
+    p.text(&w.title, t, Ui::style(12.0, if w.on { 600 } else { 400 }, if w.on { c.text } else { c.dim }, Align::Left));
+    let shot = shot(r);
+    p.fill(shot, 11.0, c.card);
+    if w.minimized {
+        // The window manager keeps the last picture of it, which covers this. One that was never open has none.
+        icon(shot.center(48.0, 48.0));
     }
 }
 

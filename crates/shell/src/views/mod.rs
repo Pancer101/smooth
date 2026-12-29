@@ -1,11 +1,14 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
 pub mod bar;
 pub mod clips;
+pub mod folders;
+pub mod games;
 pub mod home;
 pub mod island;
 pub mod marks;
 pub mod menu;
 pub mod note;
+pub mod pickers;
 pub mod quick;
 pub mod settings;
 pub mod start;
@@ -67,13 +70,14 @@ pub fn title(st: &State, w: &What) -> String {
         What::StartFolder(_) => st.start_folder().map_or_else(|| tr("Folder").into(), |f| f.name.clone()),
         What::Calendar => tr("Calendar").into(),
         What::Start => tr("Start").into(),
+        What::Games => tr("Games").into(),
         What::Code => tr("Login code").into(),
         What::Clips => tr("Clipboard").into(),
         What::Shot => tr("Screenshot").into(),
         What::Update => tr("New version").into(),
         What::Quick(_) => tr("Quick settings").into(),
         What::Weather => tr("Weather").into(),
-        What::Windows(id) => st.app_name(id),
+        What::Windows(id) | What::Folder(id, _) => st.app_name(id),
         What::Carried(w) => st.wins.iter().find(|x| x.hwnd == *w).map_or(String::new(), |x| x.title.clone()),
         What::Settings(_) => tr("Settings").into(),
         What::Welcome(_) => smooth_core::APP.into(),
@@ -116,7 +120,7 @@ pub fn topics(w: &What) -> u32 {
         What::Widget(_) => VIEW,
         What::Home => MEDIA | SOUND | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
         What::Player => MEDIA | SOUND | ICONS | VIEW,
-        What::Start | What::StartFolder(_) => SEARCH | ICONS | APPS | EDIT | VIEW,
+        What::Games | What::Start | What::StartFolder(_) => SEARCH | ICONS | APPS | EDIT | VIEW,
         What::Calendar => AGENDA | CLOCK | EDIT | VIEW,
         What::Code => PILL | VIEW,
         What::Clips => LISTS | ICONS | EDIT | VIEW | CLOCK,
@@ -126,6 +130,7 @@ pub fn topics(w: &What) -> u32 {
         What::Quick(_) => SOUND | NET | POWER | PRIVACY | TRAY | ICONS | VIEW | EDIT | TIMER,
         What::Weather => WEATHER | VIEW,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
+        What::Folder(..) => VIEW | ICONS,
         What::Carried(_) => APPS | ICONS,
         What::Menu(Menu::Keyboard) => VIEW | KEYBOARD,
         What::Menu(Menu::Desktops) => VIEW | APPS,
@@ -198,6 +203,7 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
         What::Clips => (format!("clips{}", st.peek), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
         What::Start => (format!("start{}", st.draft(Field::Search).trim().is_empty()), String::new()),
+        What::Games => (format!("games{:?}", st.cfg.games.look), String::new()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(_) if settings::finding(st) => ("settings".into(), "find".into()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
@@ -217,6 +223,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Calendar => home::month_size(st, ctx),
         What::Start => start::size(st, ctx),
         What::StartFolder(_) => start::folder_size(st, ctx),
+        What::Games => games::size(st, ctx),
         What::Code => bar::CODE_SIZE,
         What::Clips => clips::size(ctx),
         What::Shot => clips::shot_size(st),
@@ -225,6 +232,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Quick(q) => quick::size(st, ctx, *q),
         What::Widget(_) | What::Weather | What::Windows(_) => widgets::size(st, ctx, w),
         What::Carried(_) => widgets::PREVIEW,
+        What::Folder(_, v) => folders::size(st, ctx, *v),
         What::Menu(m) => menu::size(st, sh, ctx, m),
         What::Note => note::size(st, sh),
         What::Tip(t) => (sh.measure(t, 12.5, 400, None).0.min(640.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0),
@@ -241,6 +249,11 @@ pub fn flows(a: &What, b: &What) -> bool {
 /// A tip that names a colour shows it too.
 fn swatch(t: &str) -> Option<smooth_core::color::Color> {
     t.starts_with('#').then(|| smooth_core::color::Color::parse(t)).flatten()
+}
+
+/// Whether it stands on the desktop by itself, without glass around it.
+pub fn bare(st: &State, w: &What) -> bool {
+    matches!(w, What::Folder(_, smooth_core::folders::View::Fan { .. })) || (*w == What::Games && st.cfg.games.look == smooth_core::config::GamesLook::Carousel)
 }
 
 /// Corner radius of glass of that size.
@@ -266,6 +279,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Calendar => home::month(ui),
         What::Start => start::draw(ui),
         What::StartFolder(_) => start::folder(ui),
+        What::Games => games::draw(ui),
         What::Code => bar::code(ui),
         What::Clips => clips::draw(ui),
         What::Shot => clips::shot(ui),
@@ -273,6 +287,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Switcher => switcher::draw(ui),
         What::Quick(q) => quick::draw(ui, *q),
         What::Widget(_) | What::Weather | What::Windows(_) | What::Carried(_) => widgets::draw(ui, w),
+        What::Folder(path, v) => folders::draw(ui, path, *v),
         What::Menu(m) => menu::draw(ui, m),
         What::Note => note::draw(ui),
         What::Tip(t) => {
@@ -295,8 +310,10 @@ pub use home::{crowded_out, day, day_row};
 pub fn body(ui: &mut Ui, w: &What) {
     match w {
         What::Home | What::Player => home::body(ui),
+        What::Folder(..) => folders::body(ui),
         What::Start => start::body(ui),
         What::StartFolder(_) => start::folder_body(ui),
+        What::Games => games::body(ui),
         What::Clips => clips::body(ui),
         What::Quick(q) => quick::body(ui, *q),
         What::Settings(p) => settings::body(ui, *p),
@@ -310,6 +327,22 @@ pub fn body(ui: &mut Ui, w: &What) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_folder_fans_and_the_games_carousel_hide_the_background() {
+        use smooth_core::{config::GamesLook, folders::View};
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let folder = |view| What::Folder("Games".into(), view);
+        st.cfg.games.look = GamesLook::Wall;
+        assert!(bare(&st, &folder(View::Fan { icons_left: true })));
+        assert!(!bare(&st, &What::Games));
+        st.cfg.games.look = GamesLook::Carousel;
+        assert!(bare(&st, &What::Games));
+        assert!(bare(&st, &folder(View::Fan { icons_left: false })));
+        assert!(!bare(&st, &folder(View::Grid)));
+        assert!(!bare(&st, &What::Start));
+    }
+
     #[test]
     fn only_the_list_changes_under_the_same_chrome() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };

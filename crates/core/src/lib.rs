@@ -18,6 +18,8 @@ pub mod edit;
 pub mod feeds;
 pub mod finger;
 pub mod flow;
+pub mod folders;
+pub mod games;
 pub mod gpu;
 pub mod habits;
 pub mod hush;
@@ -37,6 +39,7 @@ pub mod release;
 pub mod removal;
 pub mod search;
 pub mod secrets;
+pub mod shortcut;
 pub mod start;
 pub mod stash;
 pub mod stats;
@@ -47,6 +50,7 @@ pub mod toast;
 pub mod tray_menu;
 pub mod usage;
 pub mod wheel;
+pub mod window_motion;
 
 pub use smooth_shapes::{color, geom, rect, Rect};
 

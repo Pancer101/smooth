@@ -4,15 +4,18 @@ use super::welcome::mark;
 use crate::ask::{Outcome, Who};
 use crate::state::*;
 use crate::ui::*;
+use smooth_core::config::Tile;
 use smooth_core::config::*;
 use smooth_core::date::minutes;
 use smooth_core::i18n::{capital, english, percent, plural, tr, weekday_alone};
 use smooth_core::release::Version;
 use smooth_core::search::mentions;
+use smooth_core::shortcut::Clash;
 use smooth_core::stash::Stash;
 use smooth_core::tasks::Aside;
 use smooth_core::usage::seats;
 use smooth_core::{rect, Rect};
+use smooth_platform::keys;
 use std::rc::Rc;
 
 pub const W: f32 = 880.0;
@@ -27,6 +30,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Look => (g::BRUSH, tr("Appearance")),
         Page::Bar => (g::BAR, tr("Bar")),
         Page::Islands => (g::ISLANDS, tr("Islands")),
+        Page::Games => (g::GAME, tr("Games")),
         Page::Apps => (g::APPS, tr("Apps and windows")),
         Page::Home => (g::HOME, tr("Home panel")),
         Page::Quick => (g::SLIDERS, tr("Quick settings")),
@@ -346,6 +350,16 @@ impl List<'_, '_, '_> {
         let color = self.ui.c.text;
         self.ui.right(label, rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
     }
+    fn buttons(&mut self, title: &str, sub: &str, all: Vec<(&str, Act)>) {
+        let wide: Vec<f32> = all.iter().map(|b| self.ui.p.measure(b.0, 13.0, 600) + 32.0).collect();
+        let w = wide.iter().sum::<f32>() + 8.0 * (all.len() - 1) as f32;
+        let Some(q) = self.row(title, sub, w) else { return };
+        let mut r = rect(q.right() - w, q.cy() - 16.0, w, 32.0);
+        for ((label, act), w) in all.into_iter().zip(wide) {
+            self.ui.button(r.cut_left(w), None, label, Kind::Normal, act).detail = [title, sub].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect::<Vec<_>>().join(", ");
+            r.cut_left(8.0);
+        }
+    }
     fn button(&mut self, title: &str, sub: &str, label: &str, act: Act) {
         let w = self.ui.p.measure(label, 13.0, 600) + 32.0;
         if let Some(q) = self.row(title, sub, w) {
@@ -452,7 +466,6 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "general.calendar",
             "general.second_calendar",
             "general.replace_taskbar",
-            "games.step_aside",
             "tools.task_manager",
             "tools.file_manager",
             "tools.settings",
@@ -467,6 +480,10 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "look.accent",
             "look.font",
             "look.animations",
+            "look.windows",
+            "look.close",
+            "look.independent_windows",
+            "look.dock_ripple",
             "look.style",
             "look.speed",
             "look.marquee",
@@ -522,11 +539,13 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "pill.lyrics",
             "home.new_songs",
         ],
+        Page::Games => &["games.look", "games.cards", "games.button", "games.by_name", "games.shops", "games.key", "games.backdrop", "games.one_click", "games.step_aside"],
         Page::Apps => &[
             "bar.icon_size",
             "bar.magnify",
             "bar.growth",
             "bar.hop",
+            "bar.folder_grid",
             "bar.round_icons",
             "bar.recycle_bin",
             "bar.middle_click_closes",
@@ -626,6 +645,41 @@ fn page_rows(l: &mut List, p: Page) {
         Page::Look => look(l),
         Page::Bar => bar(l),
         Page::Islands => islands(l),
+        Page::Games => {
+            let st = l.ui.st;
+            let cfg = &st.cfg;
+            let look = cfg.games.look;
+            l.section(tr("Game panel"));
+            looks(l);
+            if look != GamesLook::Icons {
+                l.pick(
+                    tr("Size of the cards"),
+                    "",
+                    picks!(cfg.games.cards, games.cards; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger),
+                );
+            }
+            if matches!(look, GamesLook::Spotlight | GamesLook::Carousel) {
+                l.toggle(tr("Picture behind the cards"), tr("From the game that is chosen"), cfg.games.backdrop, |c| c.games.backdrop ^= true);
+                l.toggle(tr("Start with one click"), tr("Otherwise the first click only brings a game to the front"), cfg.games.one_click, |c| c.games.one_click ^= true);
+            }
+            l.pick(tr("Order"), tr("Favourites always come first"), picks!(cfg.games.by_name, games.by_name; tr("Recent") => false, tr("By name") => true));
+            if look != GamesLook::Icons {
+                l.toggle(tr("Name the shop"), "", cfg.games.shops, |c| c.games.shops ^= true);
+            }
+            l.button(tr("See how it looks"), "", tr("Open"), Act::Open(What::Games));
+            l.section(tr("How to open it"));
+            l.toggle(tr("Games on the bar"), tr("A button beside Start opens all your games"), cfg.games.button, |c| c.games.button ^= true);
+            shortcut(l);
+            l.section(tr("Your games"));
+            l.button(tr("Something is missing"), tr("Any program or shortcut can be a game"), tr("Add a game"), Act::AddGame);
+            l.button(tr("A picture is wrong or missing"), tr("Right-click the game to choose another one"), tr("Look again"), Act::FindGames);
+            for x in st.games.iter().filter(|x| cfg.games.hidden.contains(&x.id)) {
+                let id = x.id.clone();
+                l.button(&x.name, tr("Hidden from Games"), tr("Show again"), Act::Set(Rc::new(move |c| c.games.hidden.retain(|h| *h != id))));
+            }
+            l.section(tr("While you play"));
+            l.toggle(tr("Step aside for games"), tr("Hides the bar in full-screen games. Win and Alt+Tab follow your shortcut settings"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
+        }
         Page::Apps => apps(l),
         Page::Home => home(l),
         Page::Quick => quick(l),
@@ -664,7 +718,6 @@ fn general(l: &mut List) {
     }
     l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
     l.toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
-    l.toggle(tr("Step aside for games"), tr("Hides the bar in full-screen games. Win and Alt+Tab follow your shortcut settings"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
     stand_ins(l);
 }
 
@@ -731,6 +784,14 @@ fn look(l: &mut List) {
         }
         return;
     }
+    l.pick(
+                tr("Window transitions"),
+                tr("Minimise and restore"),
+                picks!(cfg.look.windows, look.windows; tr("System") => WindowMotion::System, tr("Scale") => WindowMotion::Scale, tr("Sweep") => WindowMotion::Sweep, tr("Peel") => WindowMotion::Peel, tr("Fade") => WindowMotion::Fade),
+            );
+    l.pick(tr("Closing windows"), "", picks!(cfg.look.close, look.close; tr("System") => CloseMotion::System, tr("Electronic") => CloseMotion::Electronic, tr("Light wave") => CloseMotion::Wave));
+    l.toggle(tr("Dock ripple"), tr("Bounce nearby icons when a window lands"), cfg.look.dock_ripple, |c| c.look.dock_ripple ^= true);
+    l.toggle(tr("Independent animations"), tr("Keep window and unpin effects when Windows pauses animations"), cfg.look.independent_windows, |c| c.look.independent_windows ^= true);
     l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
     l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
     l.toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);
@@ -1114,6 +1175,7 @@ fn apps(l: &mut List) {
     if cfg.look.style == MotionStyle::Springy {
         l.toggle(tr("Let icons hop"), tr("On a click, while an app starts and when it wants attention"), cfg.bar.hop, |c| c.bar.hop ^= true);
     }
+    l.pick(tr("Folder display"), tr("Small folders fan out. Larger folders open in a window."), picks!(cfg.bar.folder_grid,bar.folder_grid;tr("Automatic") => false,tr("Window") => true));
     l.toggle(tr("Round off square icons"), "", cfg.bar.round_icons, |c| c.bar.round_icons ^= true);
     l.pick(tr("Marks under open apps"), "", picks!(cfg.bar.marks, bar.marks; tr("Dots") => Marks::Dots, tr("Lines") => Marks::Lines, tr("Off") => Marks::None));
     switcher(l);
@@ -1280,22 +1342,23 @@ fn alerts(l: &mut List) {
     l.toggle(tr("Do not disturb"), tr("New ones wait quietly in the home panel"), cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
     l.toggle(tr("Quiet while the screen is shared"), tr("Or recorded, or shown the same by a projector"), cfg.alerts.quiet_shared, |c| c.alerts.quiet_shared ^= true);
     if !cfg.alerts.island {
-    let places = [(tr("Off"), None), (tr("Pill"), Some(Corner::Off)), ("↖", Some(Corner::TopLeft)), ("↗", Some(Corner::TopRight)), ("↙", Some(Corner::BottomLeft)), ("↘", Some(Corner::BottomRight))];
-    let place = cfg.alerts.in_pill.then_some(cfg.alerts.card);
-    let set = |p: Option<Corner>| Rc::new(move |c: &mut Config| (c.alerts.in_pill, c.alerts.card) = (p.is_some(), p.unwrap_or(Corner::Off))) as Change;
-    l.group(
-        SettingsGroup::Notifications,
-        |l| {
-            l.pick(tr("Show new ones"), tr("In the pill or in a corner of the screen"), &places.map(|(name, p)| (name, p == place, set(p))));
-        },
-        |l| {
-            l.toggle(tr("Hide the banners of Windows"), tr("Except for calls, alarms and reminders, which have buttons"), cfg.alerts.only_ours, |c| c.alerts.only_ours ^= true);
-            l.toggle(tr("When a window or a tray icon flashes"), tr("Some messengers do nothing else when somebody writes"), cfg.alerts.flashing, |c| c.alerts.flashing ^= true);
-        },
-    );
-    if cfg.bar.all_screens {
-        l.pick(tr("On which screen"), "", picks!(cfg.alerts.screen, alerts.screen; tr("All screens") => TellOn::All, tr("Main screen") => TellOn::Main, tr("The one in use") => TellOn::Used));
-    }
+        let places =
+            [(tr("Off"), None), (tr("Pill"), Some(Corner::Off)), ("↖", Some(Corner::TopLeft)), ("↗", Some(Corner::TopRight)), ("↙", Some(Corner::BottomLeft)), ("↘", Some(Corner::BottomRight))];
+        let place = cfg.alerts.in_pill.then_some(cfg.alerts.card);
+        let set = |p: Option<Corner>| Rc::new(move |c: &mut Config| (c.alerts.in_pill, c.alerts.card) = (p.is_some(), p.unwrap_or(Corner::Off))) as Change;
+        l.group(
+            SettingsGroup::Notifications,
+            |l| {
+                l.pick(tr("Show new ones"), tr("In the pill or in a corner of the screen"), &places.map(|(name, p)| (name, p == place, set(p))));
+            },
+            |l| {
+                l.toggle(tr("Hide the banners of Windows"), tr("Except for calls, alarms and reminders, which have buttons"), cfg.alerts.only_ours, |c| c.alerts.only_ours ^= true);
+                l.toggle(tr("When a window or a tray icon flashes"), tr("Some messengers do nothing else when somebody writes"), cfg.alerts.flashing, |c| c.alerts.flashing ^= true);
+            },
+        );
+        if cfg.bar.all_screens {
+            l.pick(tr("On which screen"), "", picks!(cfg.alerts.screen, alerts.screen; tr("All screens") => TellOn::All, tr("Main screen") => TellOn::Main, tr("The one in use") => TellOn::Used));
+        }
     }
     l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; tr("4 s") => 4, tr("6 s") => 6, tr("10 s") => 10, tr("20 s") => 20));
     l.toggle(tr("Over full screen"), tr("New ones and login codes also show over a video or a game"), cfg.alerts.over_full, |c| c.alerts.over_full ^= true);
@@ -1612,6 +1675,95 @@ fn about(l: &mut List) {
 /// Limits from anywhere, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
 
+pub fn warning(who: &Clash) -> String {
+    match who {
+        Clash::Never => tr("Windows keeps this one to itself").into(),
+        Clash::Windows("") => tr("Windows uses this one itself").into(),
+        Clash::Windows(what) => tr("Windows uses this one for: {}").replace("{}", tr(what)),
+        Clash::Programs => tr("Many programs use this one themselves").into(),
+        Clash::Writes(text) => tr("On your keyboard this writes {}").replace("{}", text),
+        Clash::Taken => tr("Windows or another program uses this one already").into(),
+    }
+}
+/// The keys that open the games: choosing them, and who else wants them.
+fn shortcut(l: &mut List) {
+    let st = l.ui.st;
+    let title = tr("Shortcut for your games");
+    if st.learning {
+        return l.button(tr("Press the keys…"), tr("Any key together with Win, Ctrl or Alt"), tr("Cancel"), Act::Learn(false));
+    }
+    if let Some((c, who)) = &st.clash {
+        // Two buttons at most, so that there is room to read why.
+        let go = if *who == Clash::Never { (tr("Choose"), Act::Learn(true)) } else { (tr("Use it anyway"), Act::Shortcut(Some(*c))) };
+        return l.buttons(&c.label(keys::sign), &warning(who), vec![go, (tr("Cancel"), Act::Learn(false))]);
+    }
+    match st.cfg.games.chord() {
+        Some(c) => {
+            let known = c.clash().map(|w| warning(&w)).unwrap_or(tr("Opens and closes them from anywhere").into());
+            l.buttons(title, &known, vec![(&c.label(keys::sign), Act::Learn(true)), (tr("Remove"), Act::Shortcut(None))]);
+        }
+        None => l.button(title, tr("Any key together with Win, Ctrl or Alt"), tr("Choose"), Act::Learn(true)),
+    }
+}
+
+/// Small drawings of what the games can be chosen from.
+fn looks(l: &mut List) {
+    let row = l.a.cut_top(132.0).inset(0.0, 3.0);
+    if l.dry {
+        return;
+    }
+    let (c, cur) = (l.ui.c, l.ui.st.cfg.games.look);
+    let all = [(GamesLook::Wall, tr("Wall")), (GamesLook::Spotlight, tr("Spotlight")), (GamesLook::Carousel, tr("Carousel")), (GamesLook::Icons, tr("Icons"))];
+    for ((look, name), r) in all.into_iter().zip(row.columns(4, 10.0)) {
+        let on = look == cur;
+        l.ui.p.fill(r, ROW_RADIUS, c.card);
+        if on {
+            l.ui.p.stroke(r, ROW_RADIUS, 2.0, c.accent);
+        }
+        let mut a = r.inset(14.0, 0.0);
+        l.ui.center(name, a.cut_bottom(36.0), 13.0, if on { 600 } else { 400 }, c.text);
+        a.cut_top(14.0);
+        let p = &*l.ui.p;
+        let (soft, strong) = (c.text.alpha(0.20), if on { c.accent } else { c.text.alpha(0.55) });
+        match look {
+            GamesLook::Wall => {
+                for (i, line) in [0.0, 1.0, 2.0].into_iter().enumerate() {
+                    let h = (a.h - 10.0) / 3.0;
+                    for (k, q) in rect(a.x, a.y + line * (h + 5.0), a.w, h).columns(3, 5.0).into_iter().enumerate() {
+                        let chosen = (i, k) == (1, 1);
+                        p.fill(if chosen { q.inset(-2.0, -2.0) } else { q }, 4.0, if chosen { strong } else { soft });
+                    }
+                }
+            }
+            GamesLook::Spotlight => {
+                p.fill(rect(a.x, a.y, a.w, a.h * 0.56), 6.0, soft);
+                p.fill(rect(a.x + 8.0, a.y + a.h * 0.28, a.w * 0.34, 7.0), 3.5, strong);
+                for (i, q) in rect(a.x, a.bottom() - a.h * 0.36, a.w, a.h * 0.36).columns(5, 5.0).into_iter().enumerate() {
+                    p.fill(q, 3.0, if i == 0 { strong } else { soft });
+                }
+            }
+            GamesLook::Carousel => {
+                for (dx, w, h) in [(0.40, 0.13, 0.52), (0.24, 0.17, 0.70)] {
+                    for side in [-1.0, 1.0] {
+                        let q = rect(a.cx() + dx * a.w * side - w * a.w / 2.0, a.cy() - h * a.h / 2.0, w * a.w, h * a.h);
+                        p.fill(q, 4.0, soft);
+                    }
+                }
+                p.fill(a.center(a.w * 0.26, a.h * 0.94), 5.0, strong);
+            }
+            GamesLook::Icons => {
+                for (i, line) in [0.0, 1.0].into_iter().enumerate() {
+                    for (k, q) in rect(a.x, a.y + line * a.h * 0.52, a.w, a.h * 0.48).columns(4, 4.0).into_iter().enumerate() {
+                        let s = q.w.min(q.h) * 0.8;
+                        p.fill(q.center(s, s), s * 0.3, if (i, k) == (0, 0) { strong } else { soft });
+                    }
+                }
+            }
+        }
+        l.ui.spot(r, name, ROW_RADIUS, Act::Set(Rc::new(move |c| c.games.look = look))).role = Role::Radio(on);
+    }
+}
+
 fn accent(l: &mut List) {
     let st = l.ui.st;
     let cur = st.cfg.look.accent.clone();
@@ -1718,6 +1870,11 @@ mod tests {
             "general.name",
             "general.welcomed",
             "games.exes",
+            "games.added",
+            "games.hidden",
+            "games.pictures",
+            "games.favourites",
+            "games.played",
             "bar.pins",
             "bar.start_pins",
             "bar.hidden_apps",

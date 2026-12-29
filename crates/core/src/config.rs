@@ -2,6 +2,7 @@
 use crate::agents::Maker;
 use crate::color::Color;
 use crate::feeds::Town;
+use crate::shortcut::Chord;
 use crate::stash::Stash;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -132,6 +133,10 @@ choice!(
     /// The date on the bar: `Thu 14`, the short one of Windows, or that one with the day of the week in front.
     DateShows { Day, Windows, Full, Off }
 );
+choice!(
+    /// What the games are chosen from: cards on a wall, one in front of its own picture, a ring of covers, or plain icons.
+    GamesLook { Wall, Spotlight, Carousel, Icons }
+);
 choice!(Glass { Live, Wallpaper, Solid });
 choice!(
     /// The thin line around the glass.
@@ -148,6 +153,27 @@ choice!(
     Saving { Windows, Always, Never }
 );
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
+choice!(Size { Normal, Small, Large, Larger });
+impl Size {
+    pub fn factor(self) -> f32 {
+        match self {
+            Size::Small => 0.88,
+            Size::Normal => 1.0,
+            Size::Large => 1.14,
+            Size::Larger => 1.3,
+        }
+    }
+}
+
+choice!(CloseMotion { System, Electronic, Wave });
+choice!(WindowMotion { System, Scale, Sweep, Peel, Fade });
+
+impl WindowMotion {
+    pub fn curved(self) -> bool {
+        matches!(self, Self::Sweep | Self::Peel)
+    }
+}
+
 choice!(Clock { Auto, H24, H12 });
 choice!(
     /// Size of the top notification island. `Auto` follows the app's general size.
@@ -488,6 +514,11 @@ pub struct Look {
     pub animations: Animations,
     pub style: MotionStyle,
     pub speed: MotionSpeed,
+    pub windows: WindowMotion,
+    pub close: CloseMotion,
+    /// Opt in to dock transitions even if Windows temporarily suspends UI motion.
+    pub independent_windows: bool,
+    pub dock_ripple: bool,
     pub marquee: bool,
     pub saving: Saving,
     pub album_colour: bool,
@@ -533,6 +564,7 @@ pub struct Bar {
     pub round_icons: bool,
     /// Behind the apps.
     pub recycle_bin: bool,
+    pub folder_grid: bool,
     pub middle_click_closes: bool,
     pub several: Several,
     pub wheel: Wheel,
@@ -1071,6 +1103,30 @@ pub struct Alerts {
 pub struct Games {
     pub step_aside: bool,
     pub exes: Vec<String>,
+    /// The page of games has a button on the bar.
+    pub button: bool,
+    /// The shortcut that opens it, such as `Ctrl+Alt+G`; none if empty.
+    pub key: String,
+    /// Listed by name, not by when they were played.
+    pub by_name: bool,
+    pub look: GamesLook,
+    /// How large its cards are.
+    pub cards: Size,
+    /// Fill the panel with the picture of the chosen game.
+    pub backdrop: bool,
+    /// The first click on a card already starts the game.
+    pub one_click: bool,
+    /// Name the shop of a game.
+    pub shops: bool,
+    /// Ids of games, as in the three below.
+    pub favourites: Vec<String>,
+    pub hidden: Vec<String>,
+    /// The picture the user chose for a game, by its id.
+    pub pictures: BTreeMap<String, String>,
+    /// App ids and paths of what no shop knows.
+    pub added: Vec<String>,
+    /// When each was started from here last.
+    pub played: BTreeMap<String, i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1143,6 +1199,16 @@ impl Default for General {
         }
     }
 }
+impl Look {
+    pub fn animate_close(&self, reduced: bool) -> bool {
+        self.close != CloseMotion::System && (!reduced || self.independent_windows)
+    }
+
+    pub fn animate_windows(&self, reduced: bool) -> bool {
+        self.windows != WindowMotion::System && (!reduced || self.independent_windows)
+    }
+}
+
 impl Default for Look {
     fn default() -> Self {
         Self {
@@ -1158,6 +1224,10 @@ impl Default for Look {
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
             saving: Saving::Windows,
+            windows: WindowMotion::System,
+            close: CloseMotion::System,
+            independent_windows: false,
+            dock_ripple: true,
             marquee: true,
             album_colour: true,
         }
@@ -1189,6 +1259,7 @@ impl Default for Bar {
             hop: true,
             round_icons: false,
             recycle_bin: false,
+            folder_grid: false,
             middle_click_closes: false,
             several: Several::Next,
             wheel: Wheel::Nothing,
@@ -1342,9 +1413,30 @@ impl Default for Alerts {
         }
     }
 }
+impl Games {
+    pub fn chord(&self) -> Option<Chord> {
+        Chord::parse(&self.key)
+    }
+}
 impl Default for Games {
     fn default() -> Self {
-        Self { step_aside: true, exes: vec![] }
+        Self {
+            step_aside: true,
+            exes: vec![],
+            button: true,
+            key: String::new(),
+            by_name: false,
+            look: GamesLook::Wall,
+            cards: Size::Normal,
+            backdrop: true,
+            one_click: false,
+            shops: true,
+            favourites: vec![],
+            hidden: vec![],
+            pictures: BTreeMap::new(),
+            added: vec![],
+            played: BTreeMap::new(),
+        }
     }
 }
 impl Default for Feeds {
@@ -1433,6 +1525,10 @@ impl Config {
             ai: section(&t, "ai"),
             tools: section(&t, "tools"),
         };
+        // The original desktop build stored shadow opacity as a fraction.
+        if let Some(shadow) = t.get("look").filter(|l| l.get("shadows").is_none()).and_then(|l| l.get("shadow")?.as_float()) {
+            c.look.shadows = (shadow * 100.0) as f32;
+        }
         // Up to 0.6 there was one row, and at its end the button for the desktop went to the corner by itself.
         if t.get("bar").is_some_and(|b| b.get("right").is_none()) && c.bar.order.last() == Some(&Island::ShowDesktop) {
             c.bar.put(Island::ShowDesktop, Some(Zone::Right));
@@ -1491,6 +1587,7 @@ impl Config {
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
+        self.games.key = self.games.chord().map(|c| c.to_string()).unwrap_or_default();
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
         self.home.break_minutes = self.home.break_minutes.clamp(0, 60);
@@ -1661,6 +1758,42 @@ mod tests {
         assert_eq!(Config::parse("[status]\nhidden = [\"toaster\"]\nseconds = true").status, Status { seconds: true, ..Default::default() });
     }
     #[test]
+    fn window_appearance_keeps_defaults_and_clamps_shadow() {
+        let older = Config::parse("[look]\ntint = 0.8");
+        assert!(older.look.dock_ripple);
+        assert!(!Config::parse("[look]\ndock_ripple = false").look.dock_ripple);
+        assert_eq!((older.look.shadows, older.look.windows), (Look::default().shadows, WindowMotion::System));
+        let c = Config::parse("[look]\nshadows = -1.0\nwindows = 'sweep'");
+        assert_eq!((c.look.shadows, c.look.windows), (0.0, WindowMotion::Sweep));
+        let paper = Config::parse("[look]\nwindows = 'peel'");
+        assert_eq!(older.look.close, CloseMotion::System);
+        for effect in CloseMotion::ALL {
+            let mut cfg = Config::default();
+            cfg.look.close = *effect;
+            let loaded = Config::parse(&toml::to_string_pretty(&cfg).unwrap());
+            assert_eq!(loaded.look.close, *effect);
+            assert_eq!(loaded.look.animate_close(false), *effect != CloseMotion::System);
+            assert!(!loaded.look.animate_close(true));
+        }
+        assert_eq!(paper.look.windows, WindowMotion::Peel);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&paper).unwrap()).look.windows, WindowMotion::Peel);
+        assert_eq!(Config::parse("[look]\nshadows = 200.0").look.shadows, 100.0);
+        assert_eq!(Config::parse("[look]\nshadows = nan").look.shadows, Look::default().shadows);
+    }
+    #[test]
+    fn independent_transitions_are_opt_in_and_never_override_system_mode() {
+        let mut c = Config::parse("[look]\nwindows = 'sweep'");
+        assert!(!c.look.animate_windows(true));
+        assert!(c.look.animate_windows(false));
+        c.look.independent_windows = true;
+        assert!(c.look.animate_windows(true));
+        c.look.windows = WindowMotion::System;
+        assert!(!c.look.animate_windows(true));
+        assert!(!c.look.animate_windows(false));
+        assert!(Config::parse("[look]\nwindows = 'scale'\nindependent_windows = true").look.animate_windows(true));
+    }
+
+    #[test]
     fn middle_click_keeps_the_old_default_and_remembers_the_choice() {
         let mut c = Config::parse("[bar]\nmagnify = false");
         assert!(!c.bar.middle_click_closes);
@@ -1713,6 +1846,17 @@ mod tests {
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
         c.bar.standalone_agents = false;
+        // What was written before there was a choice.
+        let old = Config::parse("[games]\nby_name = true\nlook = \"hologram\"").games;
+        assert_eq!((old.look, old.backdrop), (GamesLook::Wall, true));
+        // One that is no shortcut is none, and one written by hand gets its usual form.
+        for (key, now) in [("true", ""), ("\"G\"", ""), ("\"win + g\"", "Win+G"), ("\"Ctrl+Alt+F5\"", "Ctrl+Alt+F5")] {
+            assert_eq!(Config::parse(&format!("[games]\nkey = {key}")).games.key, now);
+        }
+        c.games.look = GamesLook::Carousel;
+        c.games.pictures.insert("riot:a.live".into(), r"D:\a.png".into());
+        c.games.added = vec![r"D:\x y.exe".into()];
+        c.games.played.insert("steam://rungameid/10".into(), 1_798_000_000);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
         c.bar.pins = Some(vec![]);
         assert!(Config::parse(&toml::to_string_pretty(&c).unwrap()).bar.profiles.is_empty(), "nobody needs it any more");
@@ -2020,6 +2164,12 @@ standalone_agents = false"#
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
     }
     #[test]
+    fn desktop_shadow_migrates_once() {
+        let c = Config::parse("[look]\nshadow = 0.4");
+        assert_eq!(c.look.shadows, 40.0);
+        assert_eq!(Config::parse("[look]\nshadow = 0.4\nshadows = 15").look.shadows, 15.0);
+    }
+    #[test]
     fn notification_island_config_round_trip() {
         let mut c = Config::default();
         assert!(!c.alerts.island);
@@ -2040,6 +2190,8 @@ standalone_agents = false"#
         assert!(c.reads_telegram() && c.hides_banners());
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
         c.alerts.island = false;
+        assert!(c.reads_notifications() && !c.reads_telegram() && !c.hides_banners(), "the AI island still needs Windows notifications");
+        c.bar.put(Island::Ai, None);
         assert!(!c.reads_notifications() && !c.reads_telegram() && !c.hides_banners());
     }
 }

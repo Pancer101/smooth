@@ -8,12 +8,14 @@ use smooth_core::config::{Agents, Animations, AppsOn, AtRest, Border, Calendar, 
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
+use smooth_core::games::Game;
 use smooth_core::habits::Habits;
 use smooth_core::i18n::{self, tr};
 use smooth_core::ics::Event;
 use smooth_core::jumps::Group;
 use smooth_core::lyrics::{self, Line};
 use smooth_core::release::{Release, Version};
+use smooth_core::shortcut::{Chord, Clash};
 use smooth_core::start::{Folder, StartPins, Tile};
 use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
@@ -41,6 +43,7 @@ pub enum What {
     Calendar,
     Start,
     StartFolder(u32),
+    Games,
     Code,
     /// What was copied, to choose from.
     Clips,
@@ -54,6 +57,7 @@ pub enum What {
     Weather,
     /// The windows of one app.
     Windows(String),
+    Folder(String, smooth_core::folders::View),
     /// One of them, taken from there by the pointer.
     Carried(isize),
     Menu(Menu),
@@ -85,6 +89,7 @@ pub enum Menu {
     StartFolder(u32),
     /// The letters all apps begin with.
     Letters,
+    Game(String),
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
@@ -141,6 +146,7 @@ pub enum Page {
     Islands,
     /// Their icons on the bar, their windows and the switching between them.
     Apps,
+    Games,
     Home,
     Quick,
     Search,
@@ -152,8 +158,23 @@ pub enum Page {
     About,
 }
 impl Page {
-    pub const ALL: [Page; 14] =
-        [Page::General, Page::Look, Page::Bar, Page::Islands, Page::Apps, Page::Home, Page::Quick, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 15] = [
+        Page::General,
+        Page::Look,
+        Page::Bar,
+        Page::Islands,
+        Page::Apps,
+        Page::Games,
+        Page::Home,
+        Page::Quick,
+        Page::Search,
+        Page::Alerts,
+        Page::Keys,
+        Page::Ai,
+        Page::Feeds,
+        Page::Privacy,
+        Page::About,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -197,6 +218,8 @@ pub enum Field {
     Clips,
     /// The search in the settings.
     Find,
+    /// The search in the games.
+    Games,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -262,6 +285,21 @@ pub enum Act {
     One(String, isize),
     Windows(String),
     Launch(String),
+    /// Start a game.
+    Play(String),
+    /// Bring this one of the games to the front, or start it if it is there.
+    Game(usize),
+    /// Choose a program to list with the games.
+    AddGame,
+    /// Choose a picture for a game, or go back to that of its shop.
+    ChoosePicture(String),
+    ResetPicture(String),
+    /// Look for the games and all their pictures again.
+    FindGames,
+    /// Wait for the keys of a shortcut, or no longer.
+    Learn(bool),
+    /// The shortcut for the games.
+    Shortcut(Option<Chord>),
     Admin(String),
     /// Something the app itself offers in its menu: a program and what it is given.
     Jump(String, String),
@@ -667,6 +705,15 @@ pub struct State {
     pub user_picture: Option<String>,
 
     pub apps: Vec<os::apps::App>,
+    pub games: Vec<Game>,
+    /// The first game in view, or the first row of them.
+    pub games_from: usize,
+    /// The colours of games, by the key of the picture they are from.
+    pub tints: RefCell<HashMap<String, Color>>,
+    /// The next keys pressed are to be the shortcut for the games.
+    pub learning: bool,
+    /// The one that was pressed, if somebody else uses it.
+    pub clash: Option<(Chord, Clash)>,
     pub wins: Vec<os::wins::Win>,
     /// Those of them on other virtual desktops, if Windows is set to show them in Alt+Tab only and not on the bar.
     pub away: Vec<isize>,
@@ -697,11 +744,16 @@ pub struct State {
     /// It runs without a window, but with an icon in the notification area.
     pub in_tray: bool,
     pub order: Vec<String>,
+    pub pin_gap: Option<(isize, usize)>,
+    pub folder_request: u64,
+    pub folder: crate::folders::Contents,
     pub taskbar_pins: Vec<String>,
     /// The same pins as Windows keeps them.
     pub shortcuts: Vec<smooth_core::tasks::Shortcut>,
     pub icons: RefCell<HashMap<String, Option<Rc<Bitmap>>>>,
     pub wanted: RefCell<HashSet<String>>,
+    /// Pictures that were looked for in vain.
+    pub failed: RefCell<HashSet<String>>,
 
     pub track: Option<os::media::Track>,
     pub seeking: Option<(u64, f64)>,
@@ -915,6 +967,11 @@ impl State {
             fonts: vec![],
             user_picture: None,
             apps: vec![],
+            games: vec![],
+            games_from: 0,
+            tints: Default::default(),
+            learning: false,
+            clash: None,
             wins: vec![],
             away: vec![],
             owner: Default::default(),
@@ -934,10 +991,14 @@ impl State {
             jumps: vec![],
             in_tray: false,
             order: vec![],
+            pin_gap: None,
+            folder_request: 0,
+            folder: Default::default(),
             taskbar_pins: vec![],
             shortcuts: vec![],
             icons: Default::default(),
             wanted: Default::default(),
+            failed: Default::default(),
             track: None,
             seeking: None,
             silent: None,
@@ -1279,6 +1340,9 @@ impl State {
         smooth_core::tasks::match_app("", &exe, &apps).map_or(exe, |i| self.apps[i].id.clone())
     }
     pub fn app_name(&self, id: &str) -> String {
+        if smooth_core::folders::folder(id) {
+            return smooth_core::folders::title(id).into();
+        }
         if let Some(a) = self.app(id) {
             return a.name.clone();
         }
@@ -1293,6 +1357,29 @@ impl State {
     /// The profile of a browser that a button stands for, if it is one without a shortcut on the taskbar.
     pub fn profile(&self, id: &str) -> Option<&Profile> {
         self.profiles.get(id).or_else(|| self.cfg.bar.profiles.get(id))
+    }
+    pub fn game(&self, id: &str) -> Option<&Game> {
+        self.games.iter().find(|g| g.id == id)
+    }
+    /// The first of these pictures that can be shown, and its key. The picture is missing while it is on the way.
+    pub fn first(&self, keys: impl IntoIterator<Item = String>) -> Option<(String, Option<Rc<Bitmap>>)> {
+        keys.into_iter().find_map(|k| {
+            let b = self.icon(&k);
+            (b.is_some() || !self.failed.borrow().contains(&k)).then_some((k, b))
+        })
+    }
+    /// The colour of a picture, once it is there.
+    pub fn tint(&self, key: &str) -> Option<Color> {
+        if let Some(c) = self.tints.borrow().get(key) {
+            return Some(*c);
+        }
+        let c = self.icon(key)?.colour().unwrap_or(smooth_core::color::rgb(0x8a8f9c));
+        self.tints.borrow_mut().insert(key.into(), c);
+        Some(c)
+    }
+    /// The windows of a game. Many are started by something else, so the folder counts.
+    pub fn game_windows(&self, g: &Game) -> Vec<&os::wins::Win> {
+        self.wins.iter().filter(|w| self.owner.get(&w.hwnd) == Some(&g.id) || g.owns(&w.exe)).collect()
     }
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)

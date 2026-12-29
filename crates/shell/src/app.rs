@@ -5,7 +5,7 @@ use crate::icons::FACE;
 use crate::jobs::{self, Link, Loader, Msg};
 use crate::overlay::{floats, in_the_middle, Overlay, Panel, Scene, Shown, Side, Slot};
 use crate::state::*;
-use crate::surface::{Place, Poke, LEAP};
+use crate::surface::{Place, Poke, LEAP, STEP};
 use crate::ui::g;
 use crate::update::Answer;
 use crate::views::{self, bar, topic};
@@ -22,6 +22,7 @@ use smooth_core::i18n::{comma, pair, tr};
 use smooth_core::jumps::{has_recent, Group};
 use smooth_core::lyrics::{self, Song};
 use smooth_core::release::{Memory, News, Version};
+use smooth_core::shortcut::{Chord, Clash};
 use smooth_core::stash::StashKind;
 use smooth_core::store::{self, KeptTimer};
 use smooth_core::tray_menu::{self, Foreground, MenuFocus};
@@ -72,6 +73,11 @@ pub enum Tick {
     /// The pause was more than the gap between two songs.
     Song,
     Windows,
+    Transition,
+    Zoom,
+    Opening,
+    Closing,
+    NativeMinimise,
     /// Is anything covering a screen?
     Look,
     Cover,
@@ -88,6 +94,10 @@ pub enum Tick {
     Lyrics,
     /// A shortcut has rested over another shortcut.
     StartGroup,
+    /// Retire the insertion preview if a drive is slow to answer.
+    PinGap,
+    Explorer,
+    ExplorerRetry,
     /// The pointer left a preview.
     Unhover,
     /// Nothing has come of what was started.
@@ -111,12 +121,15 @@ pub enum Tick {
     Hold,
     /// Is the window on the pointer still wanted there?
     Haul,
+    DragPin,
     /// Icons of what is being started hop again.
     Hop,
     Switcher,
     Apps,
     Files,
     Towns,
+    /// Nobody pressed the keys for a shortcut.
+    Learn,
     Rescan,
     /// Switch night light, once the clicks have stopped.
     Night,
@@ -289,6 +302,13 @@ pub struct App {
     pub unsaved: Unsaved,
     writer: store::Writer,
     lister: wins::Lister,
+    pub explorers: crate::folders::Explorers,
+    pub transition: Option<crate::transition::Transition>,
+    pub closing: Option<crate::transition::Closing>,
+    pub zoom: Option<crate::transition::ZoomMotion>,
+    pub opening: Option<crate::transition::Opening>,
+    pub minimized_frames: HashMap<isize, (u32, wins::WindowFrame)>,
+    pub native_minimise: Option<crate::transition::NativeMinimise>,
     walls: HashMap<isize, Rc<Bitmap>>,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
@@ -354,7 +374,7 @@ pub struct App {
     /// The taskbar of Explorer that knows of us.
     explorer: isize,
     rooms: taskbar::Rooms,
-    visible: bool,
+    pub visible: bool,
     /// How often the computer was measured since the numbers came into view.
     looks: u32,
     /// The player whose sound moves the bars.
@@ -504,6 +524,13 @@ impl App {
             unsaved: Unsaved::default(),
             writer,
             lister: wins::Lister::default(),
+            explorers: Default::default(),
+            transition: None,
+            closing: None,
+            zoom: None,
+            opening: None,
+            minimized_frames: HashMap::new(),
+            native_minimise: None,
             walls: HashMap::new(),
             used_up: HashMap::new(),
             sources: vec![],
@@ -1035,6 +1062,12 @@ impl App {
             }
             Tick::Level => self.level(),
             Tick::Rested => crate::uia::publish(self),
+            Tick::Transition => self.advance_transition(),
+            Tick::Closing => self.advance_close(),
+            Tick::Zoom => self.advance_zoom(),
+            Tick::Opening => self.advance_opening(),
+            Tick::NativeMinimise => self.after_native_minimise(),
+            Tick::Explorer | Tick::ExplorerRetry => self.resolve_explorers(),
             Tick::Windows => {
                 self.windows();
                 self.look_around();
@@ -1048,6 +1081,7 @@ impl App {
                 }
             }
             Tick::Haul => self.haul(),
+            Tick::DragPin => self.track_pin_drag(),
             Tick::Look => {
                 // Win+Shift+Arrow moves a window to another screen without a word.
                 let own = self.screens.len() > 1 && self.st.cfg.bar.apps_on != AppsOn::Everywhere;
@@ -1078,6 +1112,7 @@ impl App {
                     self.dirty |= topic::PILL;
                 }
             }
+            Tick::PinGap => self.clear_pin_gap(),
             Tick::Unhover => {
                 if self.soft {
                     self.close(false);
@@ -1122,6 +1157,7 @@ impl App {
                     jobs::towns(&self.link, &q);
                 }
             }
+            Tick::Learn => self.learn(false),
             Tick::Rescan => {
                 let cmd = match self.panel() {
                     Some(What::Quick(Quick::Wifi)) => net::Cmd::Scan,
@@ -1345,6 +1381,10 @@ impl App {
                 self.screen_time();
                 self.visible = on;
                 self.look_at_keyboard();
+                if !on {
+                    self.stop_close();
+                    self.stop_transition();
+                }
                 self.dirty |= topic::CLOCK;
                 if on {
                     self.after(Tick::Display, 1500);
@@ -1445,7 +1485,7 @@ impl App {
             let full = wins::fullscreen(wins::foreground());
             for s in self.screens.iter().filter(|s| full != Some(s.m.id)) {
                 // A tray app's own popup must be free to appear over Quick settings.
-                if !self.tray_menu.as_ref().is_some_and(|menu| menu.input == s.input) {
+                if self.tray_menu.as_ref().is_none_or(|menu| menu.input != s.input) {
                     s.raise();
                 }
             }
@@ -1603,7 +1643,18 @@ impl App {
             let on = *left > 0 && self.open_windows(id) <= *had;
             if on {
                 *left -= 1;
-                self.poke(id, Poke::Hop(LEAP));
+                // A distinct launch impulse, then quieter beats for slow apps.
+                let height = if *had > 0 {
+                    STEP
+                } else {
+                    match *left {
+                        7 => 12.0,
+                        6 => 8.0,
+                        5 => 6.0,
+                        _ => 4.5,
+                    }
+                };
+                self.poke(id, Poke::Hop(height));
             }
             on
         });
@@ -1615,7 +1666,11 @@ impl App {
     }
     /// Another window came to the front.
     fn activated(&mut self) {
+        wins::reconcile_foreground();
         let front = wins::foreground();
+        if self.zoom.as_ref().is_some_and(|z| z.change.window != front) {
+            self.stop_zoom();
+        }
         let h = wins::root_owner(front);
         if self.screens.iter().any(|s| s.input == h) || h == 0 {
             return;
@@ -1633,7 +1688,12 @@ impl App {
             self.dirty |= topic::APPS;
         }
         // The time goes to the browser, not to a profile that may be gone tomorrow.
-        self.used.0 = self.st.owner.get(&h).map(|id| self.st.profile(id).map_or(id, |p| &p.app).clone()).unwrap_or_default();
+        self.used.0 = self
+            .st
+            .owner
+            .get(&h)
+            .map(|id| if smooth_core::folders::folder(id) { smooth_core::tasks::EXPLORER.to_string() } else { self.st.profile(id).map_or(id, |p| &p.app).clone() })
+            .unwrap_or_default();
     }
 
     fn track(&mut self, t: Option<media::Track>) {
@@ -1810,8 +1870,38 @@ impl App {
                 self.dirty |= topic::APPS;
             }
             Msg::NotSaved(p) => self.not_saved(&p),
+            Msg::Explorer(serial, found) => self.explorer_ready(serial, found),
+            Msg::Windows(wins::Change::Directory) => self.refresh_explorers(),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
+            Msg::Windows(wins::Change::Appeared(h, at)) => self.begin_opening(h, at),
+            Msg::Windows(wins::Change::ClosePress(h)) => self.prepare_close(h, true),
+            Msg::Windows(wins::Change::CloseRelease(h)) => self.release_close(h),
+            Msg::Windows(wins::Change::Caption(h, down)) => self.caption_minimise(h, down),
+            Msg::Windows(wins::Change::Visibility(h, minimise)) => {
+                self.native_dock_feedback(h, minimise);
+                self.after(Tick::Windows, 40);
+            }
+            Msg::Windows(wins::Change::DragStart(h)) => {
+                if self.opening.as_ref().is_some_and(|m| m.hwnd == h) {
+                    self.stop_opening();
+                }
+                if self.zoom.as_ref().is_some_and(|z| z.change.window == h) {
+                    self.stop_zoom();
+                }
+            }
+            Msg::Windows(wins::Change::Zoom(change)) => {
+                self.begin_zoom(change);
+                if wins::FOLLOW.load(Relaxed) {
+                    self.after(Tick::Look, 60);
+                }
+            }
             Msg::Windows(wins::Change::Foreground) => {
+                if self.explorers.tracks(wins::foreground()) {
+                    self.refresh_explorers();
+                }
+                if self.zoom.as_ref().is_some_and(|z| z.change.window != wins::foreground()) {
+                    self.stop_zoom();
+                }
                 self.tray_foreground(false);
                 self.replace_start();
                 self.look_at_keyboard();
@@ -1877,6 +1967,11 @@ impl App {
                 if st.icons.borrow().len() > 500 {
                     st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
                 }
+                if p.is_some() {
+                    st.failed.borrow_mut().remove(&k);
+                } else {
+                    st.failed.borrow_mut().insert(k.clone());
+                }
                 st.icons.borrow_mut().insert(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
                 self.dirty |= topic::ICONS;
             }
@@ -1915,6 +2010,19 @@ impl App {
                 self.windows();
                 self.refresh_search();
                 self.dirty |= topic::APPS | topic::SEARCH;
+                self.find_games();
+            }
+            Msg::Games(v) => {
+                if st.games != v {
+                    let was = crate::views::games::chosen(st).map(|g| g.id.clone());
+                    st.games = v;
+                    self.dirty |= topic::APPS;
+                    self.stay_with(was);
+                }
+            }
+            Msg::AddGame(p) => {
+                self.add_games(vec![p]);
+                self.open(What::Games, None, None);
             }
             // Whoever writes may not be done yet.
             Msg::DataChanged => self.after(Tick::Reread, 300),
@@ -1964,6 +2072,8 @@ impl App {
                     self.dirty |= topic::VIEW;
                 }
             }
+            Msg::FilePins(before, files) => self.pin_files(before, files),
+            Msg::Folder(request, contents) => self.folder_ready(request, contents),
             Msg::Files(q, v) => {
                 if st.draft(Field::Search).trim() == q {
                     st.results.retain(|h| !matches!(h.icon, IconRef::File(_)));
@@ -2082,6 +2192,16 @@ impl App {
                 });
                 self.say(tr("The settings are loaded"), "");
             }
+            Msg::ChosenPicture(_, p, false) => self.say(tr("This file cannot be read"), &util::file_stem(&p)),
+            Msg::ChosenPicture(id, path, true) => {
+                self.set(|c| {
+                    c.games.pictures.insert(id.clone(), path);
+                });
+                // Where the new one can be seen.
+                self.open(What::Games, None, None);
+                self.stay_with(Some(id));
+            }
+            Msg::NotStarted(name) => self.say(tr("That did not work"), &name),
             Msg::Picked(p) => self.picked(p),
             Msg::Drives(d) => {
                 if self.st.drives != d {
@@ -2149,6 +2269,16 @@ impl App {
             self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
         }
         self.tray_pictures();
+        let animate = self.st.cfg.look.animate_windows(self.motion.reduced);
+        let closing = self.st.cfg.look.animate_close(self.motion.reduced);
+        wins::CLOSING.store(closing, Relaxed);
+        if !closing {
+            self.stop_close();
+        }
+        wins::CAPTIONS.store(animate, Relaxed);
+        if !animate {
+            self.stop_transition();
+        }
     }
     /// Without transparency in Windows there is nothing to blur, and a contrast theme wants a plain background.
     fn solid(&self) -> bool {
@@ -2245,6 +2375,10 @@ impl App {
     }
     pub fn start_over(&mut self) {
         self.end_peek();
+        self.stop_close();
+        self.stop_transition();
+        self.minimized_frames.clear();
+        self.native_minimise = None;
         (self.shown, self.hover, self.edge, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None, None);
         self.st.keys = None;
         self.grab = crate::input::Grab::None;
@@ -2390,12 +2524,48 @@ impl App {
         keys::CLIPS.store(on && clips, Relaxed);
         keys::SEARCH.store(g.search_key, Relaxed);
         keys::NOTES.store(on && self.st.cfg.home.notifications, Relaxed);
+        // In a game, one with the Windows key goes with that key.
+        let games = self.st.cfg.games.chord().filter(|c| !self.run.trial && (!self.game || g.win_key || !c.win));
+        keys::GAMES.store(Chord::pack(games), Relaxed);
         let locks = self.st.cfg.pill.changes;
         keys::LOCKS.store(on && locks, Relaxed);
-        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips || locks) {
+        if win_only || games.is_some() || self.st.learning || alt_tab || on && (g.win_key || g.media_keys || clips || locks || wins::CLOSING.load(Relaxed) || wins::CAPTIONS.load(Relaxed)) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
+        }
+    }
+    /// Wait for the keys of a shortcut for the games, or stop waiting.
+    pub fn learn(&mut self, on: bool) {
+        if !on && !self.st.learning && self.st.clash.is_none() {
+            return;
+        }
+        (self.st.learning, self.st.clash) = (on, None);
+        keys::LEARN.store(on, Relaxed);
+        self.cancel(Tick::Learn);
+        if on {
+            self.after(Tick::Learn, 10_000);
+        }
+        self.take_keys();
+        self.dirty |= topic::VIEW;
+    }
+    pub fn learned(&mut self, c: Option<Chord>) {
+        if !self.st.learning {
+            return;
+        }
+        // On its own it would be missing from what is typed: wait for another one.
+        if c.is_some_and(|c| !c.works()) {
+            return self.learn(true);
+        }
+        self.learn(false);
+        let Some(c) = c.filter(|c| Some(*c) != self.st.cfg.games.chord()) else { return };
+        // Nothing is changed before the user has read who else wants it.
+        match c.clash().or_else(|| keys::writes(c).map(Clash::Writes)).or_else(|| keys::taken(c).then_some(Clash::Taken)) {
+            Some(who) => {
+                crate::uia::announce(self, &crate::views::settings::warning(&who));
+                self.st.clash = Some((c, who));
+            }
+            None => self.set(|s| s.games.key = c.to_string()),
         }
     }
     /// Hide the taskbar, take the keys: whatever the settings say.
@@ -2438,6 +2608,28 @@ impl App {
             let search = &self.st.cfg.search;
             jobs::apps(&self.link, search.folders && search.apps_as == AppsAs::List);
         }
+    }
+    pub fn find_games(&self) {
+        jobs::games(&self.link, self.st.apps.clone(), self.st.cfg.games.added.clone());
+    }
+    /// Whatever has changed about the list of games: the chosen one is still the same, or the one that took its place.
+    fn stay_with(&mut self, id: Option<String>) {
+        if self.panel() == Some(&What::Games) {
+            let (v, _) = crate::views::games::shown(&self.st);
+            let at = v.iter().position(|g| Some(&g.id) == id.as_ref()).unwrap_or(self.st.selected.min(v.len().saturating_sub(1)));
+            self.choose_game(at);
+        }
+    }
+    /// List these with the games, or again if they were hidden.
+    pub fn add_games(&mut self, ids: Vec<String>) {
+        self.set(|c| {
+            c.games.hidden.retain(|h| !ids.contains(h));
+            for id in ids {
+                if !c.games.added.contains(&id) {
+                    c.games.added.push(id);
+                }
+            }
+        });
     }
     /// Look at the apps again in `ms`, and twice more: Windows takes some seconds to put a new shortcut into its own
     /// list, or to drop one, and does not say when it has.
@@ -2496,6 +2688,10 @@ impl App {
     pub fn windows(&mut self) {
         let (on_bar, in_switcher) = wins::all_desktops();
         let all = self.lister.list(on_bar || in_switcher);
+        let seen: Vec<_> = all.iter().map(|(w, _)| w.clone()).collect();
+        wins::track_compact_frames(&seen);
+        self.track_explorers(&seen);
+        self.minimized_frames.retain(|h, _| seen.iter().any(|w| w.hwnd == *h && w.minimized));
         let st = &mut self.st;
         let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
         let shared = shared(&st.apps);
@@ -2503,6 +2699,10 @@ impl App {
         let mut owner = HashMap::new();
         for (w, _) in &all {
             let was = st.owner.get(&w.hwnd).map_or("", |o| o);
+            if let Some(pin) = self.explorers.pin(w.hwnd) {
+                owner.insert(w.hwnd, pin.to_owned());
+                continue;
+            }
             let own = smooth_core::tasks::own_shortcut(&w.aumid, &st.shortcuts, &apps).map(str::to_string);
             // The profiles of a browser stay apart, as soon as they say what they are.
             let mut profile = |app: &str| {
@@ -2525,7 +2725,7 @@ impl App {
         }
         let left_out = smooth_core::tasks::left_out(all.iter().map(|(w, aside)| (owner[&w.hwnd].as_str(), *aside)));
         for id in owner.values() {
-            if id.contains(":\\") && !st.apps.iter().any(|a| a.id == *id) && !st.names.contains_key(id) {
+            if !smooth_core::folders::folder(id) && id.contains(":\\") && !st.apps.iter().any(|a| a.id == *id) && !st.names.contains_key(id) {
                 st.names.insert(id.clone(), util::file_stem(id));
                 jobs::describe(&self.link, id.clone());
             }
@@ -2820,6 +3020,7 @@ impl App {
         }
         self.clear_tray_menu();
         self.close_menu();
+        self.learn(false);
         self.cancel(Tick::Unhover);
         // A screen that has just lost its bar cannot show anything.
         let monitor = monitor.filter(|m| self.screen(*m).is_some()).unwrap_or_else(|| match &self.shown.panel {
@@ -2829,8 +3030,8 @@ impl App {
         let island = match &what {
             What::Widget(i) => *i,
             What::Weather | What::Calendar | What::Quick(_) => Island::Status,
-            What::Start if floats(&self.st, &what) => Island::Apps,
-            What::Windows(_) => Island::Apps,
+            What::Start | What::Games if floats(&self.st, &what) => Island::Apps,
+            What::Windows(_) | What::Folder(..) => Island::Apps,
             _ => Island::Pill,
         };
         let from = from.or_else(|| {
@@ -2844,6 +3045,11 @@ impl App {
             let button = bar.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(w) if w == target));
             Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
         });
+        if self.game && matches!(what, What::Start | What::Games | What::Switcher) {
+            if let Some(screen) = self.screen(monitor) {
+                screen.vanish(false);
+            }
+        }
         let fresh = self.panel() != Some(&what);
         let was = std::mem::take(&mut self.soft);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
@@ -2931,6 +3137,12 @@ impl App {
                     jobs::recent(&self.link);
                 }
             }
+            What::Games => {
+                self.st.drafts.insert(Field::Games, TextBox::default());
+                (self.st.selected, self.st.games_from) = (0, 0);
+                self.set_field(Some(Field::Games));
+                self.find_games();
+            }
             What::Clips => self.open_clips(),
             What::Home | What::Calendar => {
                 // Without the music card there would be no button to leave them.
@@ -3004,6 +3216,7 @@ impl App {
         }
         self.clear_tray_menu();
         self.close_menu();
+        self.learn(false);
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
         self.cover();
@@ -3011,6 +3224,15 @@ impl App {
             What::Switcher => self.clear_switch(),
             What::Start => self.theirs.closed(),
             _ => {}
+        }
+        if matches!(p.what, What::Folder(..)) {
+            self.st.folder = Default::default();
+        }
+        if p.what == What::Games {
+            // Large pictures, and quickly loaded again.
+            self.st.icons.borrow_mut().retain(|k, _| !crate::icons::of_game(k));
+            self.st.failed.borrow_mut().retain(|k| !crate::icons::of_game(k));
+            self.st.tints.borrow_mut().clear();
         }
         self.commit_field();
         self.set_field(None);
@@ -3759,11 +3981,12 @@ impl App {
     /// Change the settings and do whatever follows from the change.
     pub fn set(&mut self, f: impl FnOnce(&mut Config)) {
         let was = self.st.cfg.clone();
+        let game = crate::views::games::chosen(&self.st).map(|g| g.id.clone());
         f(&mut self.st.cfg);
-        self.changed(was);
+        self.changed(was, game);
     }
     /// Apart from `set`, or the program would hold a copy of all this for every one of its callers.
-    fn changed(&mut self, was: Config) {
+    fn changed(&mut self, was: Config, game: Option<String>) {
         self.st.cfg.repair();
         let now = self.st.cfg.clone();
         if was == now {
@@ -3771,6 +3994,12 @@ impl App {
         }
         self.unsaved.config = true;
         self.after(Tick::Save, 400);
+        if was.look.close != now.look.close {
+            self.stop_close();
+        }
+        if was.look.windows != now.look.windows {
+            self.stop_transition();
+        }
         if was.look != now.look || was.general.language != now.general.language || was.bar.round_icons != now.bar.round_icons {
             if was.look.font != now.look.font {
                 self.gfx.shared.set_family(&now.look.font);
@@ -3793,13 +4022,19 @@ impl App {
             let g = &c.general;
             let hides: Vec<Hide> = self.st.displays.iter().map(|d| c.bar.hide_on(&d.key)).collect();
             let keys = (g.win_key, c.search.windows_start, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, g.search_key);
-            (hides, g.replace_taskbar, keys, c.home.notifications, c.bar.reserve_space, c.bar.hide, c.bar.backing)
+            (hides, g.replace_taskbar, keys, c.home.notifications, c.bar.reserve_space, c.bar.hide, c.bar.backing, c.games.chord())
         };
-        if g(&was) != g(&now) {
+        if g(&was) != g(&now) || was.look.close != now.look.close || was.look.independent_windows != now.look.independent_windows {
             self.take_over();
             self.look_around();
         } else if was.pill.changes != now.pill.changes {
             self.take_keys();
+        }
+        if was.games != now.games {
+            self.stay_with(game);
+        }
+        if was.games.added != now.games.added {
+            self.find_games();
         }
         if !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();
@@ -4004,6 +4239,7 @@ impl App {
             wins::restore_win(h, &saved);
         }
         self.end_peek();
+        self.stop_transition();
         wins::let_banner();
         // From now on nobody is told that this copy is running, so another one can take its place.
         win::destroy(self.host);
@@ -4044,6 +4280,8 @@ fn step_aside_game(enabled: bool, was_game: bool, covered: bool, front_is_game: 
 fn taken(covered: &[isize], screen: isize) -> bool {
     covered.is_empty() || covered.contains(&screen)
 }
+#[cfg(test)]
+mod folder_tests;
 
 /// Start the interface and stay in it until the end.
 pub fn start(run: Run) -> Result<()> {

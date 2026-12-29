@@ -216,7 +216,7 @@ fn removable(full: String) -> Remove {
     }
 }
 
-const LISTS: [(HKEY, &str); 3] = [
+pub(crate) const LISTS: [(HKEY, &str); 3] = [
     (HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
     (HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
     (HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
@@ -276,6 +276,10 @@ pub fn uninstall(r: &Remove) -> std::result::Result<bool, String> {
 }
 
 const STEAM: &str = "steam://rungameid/";
+/// Where Steam itself is.
+pub fn steam_root() -> Option<PathBuf> {
+    reg_text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath").map(PathBuf::from)
+}
 fn steam_libs() -> Vec<PathBuf> {
     use smooth_core::feeds::vdf;
     let Some(root) = reg_text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath") else { return vec![] };
@@ -577,11 +581,33 @@ pub fn open_sender(id: &str) -> bool {
     launch(id, false)
 }
 
+/// Resolve plain application shortcuts on the worker thread. Keep links with arguments
+/// intact (profiles, games, web apps). Never move or modify the dropped file.
+pub fn dropped_pin(mut file: String) -> Option<Shortcut> {
+    let path = Path::new(&file);
+    if !path.is_absolute() || file.starts_with(r"\\.\") {
+        return None;
+    }
+    if path.metadata().ok()?.is_dir() {
+        if !file.ends_with('\\') {
+            file.push('\\');
+        }
+    } else if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
+        if let Some(link) = item(&file).ok().and_then(|i| i.cast::<IShellItem2>().ok()) {
+            let target = prop(&link, &PKEY_Link_TargetParsingPath);
+            if prop(&link, &PKEY_Link_Arguments).is_empty() && target.to_ascii_lowercase().ends_with(".exe") && Path::new(&target).is_absolute() {
+                return Some(Shortcut { id: prop(&link, &PKEY_AppUserModel_ID), program: target, file });
+            }
+        }
+    }
+    Some(Shortcut { id: file.clone(), file, ..Default::default() })
+}
+
 pub fn launch(id: &str, admin: bool) -> bool {
     if id.starts_with("steam:") {
         return crate::util::open(id);
     }
-    let direct = id.contains(":\\");
+    let direct = id.contains(":\\") || id.starts_with("\\\\");
     if admin && !direct {
         // Only a real program can be started as administrator.
         let (target, args) = behind(id);
@@ -782,6 +808,16 @@ fn link_target(lnk: &str) -> Option<String> {
     unsafe {
         let i: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(lnk), None).ok()?;
         Some(prop(&i, &PKEY_Link_TargetParsingPath)).filter(|t| !t.is_empty())
+    }
+}
+
+/// The program a shortcut starts, if that is all it does: with something handed to it, it may be anything,
+/// such as a launcher that is told which game to start.
+pub fn link_program(lnk: &str) -> Option<String> {
+    unsafe {
+        let i: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(lnk), None).ok()?;
+        let target = Some(prop(&i, &PKEY_Link_TargetParsingPath)).filter(|t| t.to_lowercase().ends_with(".exe"))?;
+        prop(&i, &PKEY_Link_Arguments).is_empty().then_some(target)
     }
 }
 

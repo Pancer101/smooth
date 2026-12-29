@@ -154,6 +154,7 @@ pub fn draw(ui: &mut Ui) {
                 .map(|(gl, l, at)| (gl, l, Act::Url(at.into()))),
         );
     }
+    buttons.push((g::GAME, tr("Games"), Act::Open(What::Games)));
     let me = foot.cut_left((foot.w - 40.0 * buttons.len() as f32).min(260.0));
     let pic = rect(me.x, me.cy() - 15.0, 30.0, 30.0);
     let name = Some(st.cfg.general.name.trim()).filter(|n| !n.is_empty()).unwrap_or(&st.user);

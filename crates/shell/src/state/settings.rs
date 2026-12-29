@@ -29,7 +29,17 @@ impl SettingsGroup {
         use SettingsGroup::*;
         match page {
             Page::Bar => &[Screens, Reserve],
-            Page::Islands => &[IslandOptions(Island::Batteries), IslandOptions(Island::Disk), IslandOptions(Island::Network), IslandOptions(Island::Gpu), IslandOptions(Island::Desktops), Clock, Battery, Language, Music],
+            Page::Islands => &[
+                IslandOptions(Island::Batteries),
+                IslandOptions(Island::Disk),
+                IslandOptions(Island::Network),
+                IslandOptions(Island::Gpu),
+                IslandOptions(Island::Desktops),
+                Clock,
+                Battery,
+                Language,
+                Music,
+            ],
             Page::Apps => &[Magnify],
             Page::Search => &[Files, Pinned, AllApps],
             Page::Alerts => &[Notifications],

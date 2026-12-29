@@ -14,7 +14,7 @@ use windows::core::*;
 use windows::Foundation::{IReference, PropertyValue, TimeSpan};
 use windows::Graphics::Effects::IGraphicsEffectSource;
 use windows::UI::Composition::*;
-use windows_numerics::{Vector2, Vector3};
+use windows_numerics::{Matrix4x4, Vector2, Vector3};
 
 pub fn ui_color(c: Color) -> windows::UI::Color {
     let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -279,6 +279,18 @@ impl Glass {
         self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)
     }
 
+    /// Folder fans and the games carousel draw their own plates without a shared background.
+    pub fn frameless(&self, on: bool) -> Result<()> {
+        for v in [&self.backdrop, &self.tint, &self.shadow] {
+            v.SetIsVisible(!on)?;
+        }
+        self.rim.SetIsVisible(!on)
+    }
+
+    pub fn shadow_strength(&self, strength: f32) -> Result<()> {
+        self.shadow.SetOpacity(strength)
+    }
+
     pub fn resize_overlay(&self, w: f32, h: f32) -> Result<()> {
         let s = Vector2 { X: w, Y: h };
         self.rim.SetSize(s)?;
@@ -292,6 +304,14 @@ impl Glass {
         let x = self.gfx.compositor.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector3(g.px - {w} * g.ax, g.py - {h} * g.ay, 0)")))?;
         x.SetReferenceParameter(h!("g"), &self.props)?;
         v.StartAnimation(h!("Offset"), &x)
+    }
+
+    /// Icons use absolute pixel sizes. Pin their origin to the *animated*
+    /// glass edge so changing the number of slots doesn't shift the entire
+    /// row by half a slot before the background has started moving.
+    pub fn pin_tasks(&self, v: &ContainerVisual, w: f32, h: f32) -> Result<()> {
+        v.SetSize(Vector2 { X: w, Y: h })?;
+        v.StartAnimation(h!("Offset"), &self.expr(h!("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)"))?)
     }
 
     /// Tie a visual to `(dx, dy)` relative to the glass's animated top-left corner.
@@ -427,13 +447,16 @@ impl Glass {
     }
     /// Fade and scale in from the point nearest its owner.
     pub fn pop_in(&self, from: (f32, f32), time: Duration) -> Result<()> {
+        self.expand(from, 0.93, time)
+    }
+    pub fn expand(&self, from: (f32, f32), initial: f32, time: Duration) -> Result<()> {
         self.show()?;
         if time.is_zero() {
             return Ok(());
         }
         self.root.SetCenterPoint(Vector3 { X: from.0, Y: from.1, Z: 0.0 })?;
-        fade(&self.root, Some(0.0), 1.0, time, Duration::ZERO)?;
-        zoom(&self.root, Some(0.93), 1.0, time)
+        fade(&self.root, Some(0.0), 1.0, if initial < 0.9 { time.mul_f32(0.55) } else { time }, Duration::ZERO)?;
+        zoom(&self.root, Some(initial), 1.0, time)
     }
     pub fn pop_out(&self, time: Duration) -> Result<()> {
         if time.is_zero() || !self.visible() {
@@ -470,23 +493,36 @@ impl Glass {
 
 /// Run one number on a spring in the compositor, starting from where it is and how fast it moves.
 pub fn drive(c: &Compositor, props: &CompositionPropertySet, name: &HSTRING, a: &mut Animated, target: f32, spring: Option<Spring>, now: Instant) -> Result<()> {
+    if !run(c, props, name, a, target, spring, now)? {
+        props.InsertScalar(name, target)?;
+        put(props, name, target)?;
+    }
+    Ok(())
+}
+/// Whether there was any way to go.
+fn run(c: &Compositor, o: &impl Interface, name: &HSTRING, a: &mut Animated, target: f32, spring: Option<Spring>, now: Instant) -> Result<bool> {
     let from = a.value(now);
     let v = a.go(now, target, spring);
-    match spring {
-        Some(s) if !a.settled(now) => {
-            let x = c.CreateSpringScalarAnimation()?;
-            x.SetDampingRatio(s.zeta)?;
-            x.SetPeriod(span(s.period()))?;
-            x.SetInitialValue(&single(from)?)?;
-            x.SetInitialVelocity(v)?;
-            x.SetFinalValue(&single(target)?)?;
-            props.StartAnimation(name, &x)
-        }
-        _ => {
-            props.InsertScalar(name, target)?;
-            put(props, name, target)
+    let Some(s) = spring.filter(|_| !a.settled(now)) else { return Ok(false) };
+    let x = c.CreateSpringScalarAnimation()?;
+    x.SetDampingRatio(s.zeta)?;
+    x.SetPeriod(span(s.period()))?;
+    x.SetInitialValue(&single(from)?)?;
+    x.SetInitialVelocity(v)?;
+    x.SetFinalValue(&single(target)?)?;
+    o.cast::<CompositionObject>()?.StartAnimation(name, &x)?;
+    Ok(true)
+}
+/// Move a visual to a place from where it is, also when what it is in has just been put elsewhere.
+pub fn travel(v: &impl Interface, at: &mut [Animated; 2], to: (f32, f32), spring: Option<Spring>, now: Instant) -> Result<()> {
+    let v: Visual = v.cast()?;
+    let c = v.Compositor()?;
+    for (a, (name, to)) in at.iter_mut().zip([(h!("Offset.X"), to.0), (h!("Offset.Y"), to.1)]) {
+        if !run(&c, &v, name, a, to, spring, now)? {
+            put(&v, name, to)?;
         }
     }
+    Ok(())
 }
 
 pub fn fade(v: &impl Interface, from: Option<f32>, to: f32, time: Duration, delay: Duration) -> Result<()> {
@@ -514,6 +550,16 @@ fn fade_by(ease: impl Fn(&Compositor) -> Result<CubicBezierEasingFunction>, v: &
         a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
     }
     v.StartAnimation(h!("Opacity"), &a)
+}
+
+/// Look at what is in `v` from `far` in front of the point `at`, so that what is turned gets narrower to the back.
+/// `None`: straight on.
+pub fn perspective(v: &impl Interface, at: Option<(f32, f32)>, far: f32) -> Result<()> {
+    let mut m = Matrix4x4 { M11: 1.0, M22: 1.0, M33: 1.0, M44: 1.0, ..Default::default() };
+    if let Some((x, y)) = at {
+        (m.M31, m.M32, m.M34) = (-x / far, -y / far, -1.0 / far);
+    }
+    v.cast::<Visual>()?.SetTransformMatrix(m)
 }
 
 /// Both sides of a visual's size, each animated on its own: other movements touch only one of them.

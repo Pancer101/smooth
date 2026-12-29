@@ -17,7 +17,7 @@ use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::toast::Click;
 use smooth_core::{feeds, quickadd, rect, Rect};
-use smooth_platform::{apps, audio, clipboard, desks, media, net, notify, power, stats, taskbar, tray, util, vault, wallpaper, wins};
+use smooth_platform::{apps, audio, clipboard, desks, games, media, net, notify, power, stats, taskbar, tray, util, vault, wallpaper, wins};
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
 
@@ -99,6 +99,18 @@ impl App {
             self.at_desks(|| desks::go(to - now));
         }
     }
+
+    pub fn unpin(&mut self, id: &str) {
+        let mut pins = self.st.pins().to_vec();
+        if !pins.iter().any(|p| p == id) {
+            return;
+        }
+        pins.retain(|p| p != id);
+        // A running app rejoins the other open windows after the fixed icons.
+        self.st.order.retain(|p| p != id);
+        self.set(|c| c.bar.pins = Some(pins));
+    }
+
     pub fn act(&mut self, a: Act, at: At) {
         // A menu is gone once something was chosen from it.
         let chosen = at.slot == Slot::Menu;
@@ -147,6 +159,16 @@ impl App {
             // The menu has the keyboard at the moment.
             Act::Keyboard(id) => self.type_with(if self.before != 0 { self.before } else { wins::foreground() }, id),
 
+            Act::App(id) if smooth_core::folders::folder(&id) && matches!(at.slot, Slot::Bar(_) | Slot::Pop) => {
+                let minimized = self.st.windows_on(&id, at.monitor).into_iter().find(|w| wins::minimized(w.hwnd)).map(|w| w.hwnd);
+                if let Some(h) = minimized {
+                    self.close(false);
+                    self.poke(&id, Poke::Hop(STEP));
+                    self.dock_window(h, false);
+                } else {
+                    self.open_folder(id, at);
+                }
+            }
             Act::App(id) if at.slot == Slot::Bar(Island::Apps) && self.st.cfg.bar.several == Several::Show && self.windows_of(&id, at.monitor).len() > 1 => {
                 let w = What::Windows(id);
                 // Those that pointing has brought stay with the first click.
@@ -172,6 +194,54 @@ impl App {
             Act::One(id, w) => self.turn_to(&self.st.icon_of(&id, w), &[w]),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
             Act::Launch(id) => self.launch(id, false),
+            Act::Play(id) => {
+                let Some(g) = self.st.game(&id).cloned() else { return };
+                // One that is running only comes to the front.
+                if let Some(h) = self.st.game_windows(&g).first().map(|w| w.hwnd) {
+                    self.close(false);
+                    return wins::activate(h);
+                }
+                self.set(|c| {
+                    c.games.played.insert(id, util::now());
+                });
+                self.expect();
+                self.close(false);
+                let link = self.link.clone();
+                util::thread("play", move || {
+                    if !games::launch(&g) {
+                        link.send(jobs::Msg::NotStarted(g.name));
+                    }
+                });
+            }
+            Act::Game(i) => {
+                self.set_field(Some(Field::Games));
+                self.choose_game(i);
+            }
+            Act::AddGame => {
+                self.close(false);
+                jobs::choose_game(&self.link);
+            }
+            Act::ChoosePicture(id) => {
+                self.close(false);
+                jobs::choose_picture(&self.link, id);
+            }
+            Act::ResetPicture(id) => self.set(|c| {
+                c.games.pictures.remove(&id);
+            }),
+            Act::FindGames => {
+                let st = &self.st;
+                let icons: Vec<String> = st.games.iter().flat_map(|g| crate::views::games::icons(st, g)).collect();
+                st.icons.borrow_mut().retain(|k, _| !crate::icons::of_game(k) && !icons.contains(k));
+                st.failed.borrow_mut().clear();
+                st.tints.borrow_mut().clear();
+                // Which looks for the games as well.
+                self.open(What::Games, Some(at.monitor), None);
+            }
+            Act::Learn(on) => self.learn(on),
+            Act::Shortcut(c) => {
+                self.learn(false);
+                self.set(|s| s.games.key = c.map(|c| c.to_string()).unwrap_or_default());
+            }
             Act::Admin(id) => self.launch(id, true),
             Act::Jump(exe, args) => {
                 self.expect();
@@ -194,11 +264,7 @@ impl App {
                     c.bar.profiles.extend(profile.map(|p| (id, p)));
                 });
             }
-            Act::Unpin(id) => {
-                let mut v = self.st.pins().to_vec();
-                v.retain(|p| *p != id);
-                self.set(|c| c.bar.pins = Some(v));
-            }
+            Act::Unpin(id) => self.unpin(&id),
             Act::StartPin(id, on) => {
                 self.arrange(|p| p.set_pin(&id, on));
             }
@@ -253,7 +319,7 @@ impl App {
             }),
             Act::CloseApp(id) => {
                 for h in self.windows_of(&id, at.monitor) {
-                    wins::close(h);
+                    self.request_close(h);
                 }
             }
             Act::EndTask(id) => {
@@ -278,7 +344,7 @@ impl App {
             }
             Act::Window(h) => {
                 self.close(false);
-                wins::activate(h);
+                self.dock_window(h, false);
             }
             Act::ShowDesktop => self.show_desktop(),
             Act::Desktop(n) if n == self.st.desks.shown => self.at_desks(desks::task_view),
@@ -499,18 +565,18 @@ impl App {
                     let note = self.st.note(id).cloned();
                     // After a while of focus: to the break that has begun, and to what came in the meantime.
                     let home = self.st.toast.as_ref().is_some_and(|t| t.note.id == id && t.to == To::Timer(true));
-                // Native Windows activation, grouped notifications and tray clicks keep their normal routing.
-                // Use the title index only if Codex supplied no destination.
-                if !home && id != 0 {
-                    if let Some(n) = note.as_ref().filter(|n| !n.local() && n.tray.is_none() && n.click.is_none() && !n.aumid.is_empty()) {
-                        let sender = self.st.sender(n);
-                        let window = self.st.notification_window(n, &sender);
-                        self.expect();
-                        self.close(false);
-                        jobs::open_note(&self.link, n.clone(), sender, window, self.st.cfg.ai.codex);
-                        return;
+                    // Native Windows activation, grouped notifications and tray clicks keep their normal routing.
+                    // Use the title index only if Codex supplied no destination.
+                    if !home && id != 0 {
+                        if let Some(n) = note.as_ref().filter(|n| !n.local() && n.tray.is_none() && n.click.is_none() && !n.aumid.is_empty()) {
+                            let sender = self.st.sender(n);
+                            let window = self.st.notification_window(n, &sender);
+                            self.expect();
+                            self.close(false);
+                            jobs::open_note(&self.link, n.clone(), sender, window, self.st.cfg.ai.codex);
+                            return;
+                        }
                     }
-                }
                     self.dismiss(id);
                     (note, home)
                 };
@@ -905,23 +971,25 @@ impl App {
     /// The same for some windows, front to back, and the picture they share.
     fn turn_to(&mut self, id: &str, w: &[isize]) {
         let front = w.iter().position(|h| *h == self.st.active);
-        let away = front.is_some_and(|i| wins::minimized(w[i]));
-        match front.filter(|_| !away) {
-            Some(i) if w.len() == 1 => {
+        let Some(first) = w.first().copied() else {
+            return self.launch(id.to_string(), false);
+        };
+        match front.filter(|i| !wins::minimized(w[*i])) {
+            _ if w.len() == 1 && self.dock_toggle(first, front.is_some()) => {
                 self.close(false);
                 self.poke(id, Poke::Dip);
-                wins::minimize(w[i]);
+                self.dock_window(first, true);
             }
-            Some(_) => {
+            Some(_) if w.len() > 1 => {
                 self.close(false);
                 self.poke(id, Poke::Hop(STEP));
                 // The one at the very back comes next, so clicking again goes through all of them.
-                wins::activate(*w.last().unwrap());
+                self.dock_window(*w.last().unwrap(), false);
             }
-            None => {
+            _ => {
                 self.close(false);
                 self.poke(id, Poke::Hop(STEP));
-                wins::activate(w[0]);
+                self.dock_window(first, false);
             }
         }
     }
@@ -983,7 +1051,7 @@ impl App {
         };
         self.close(false);
         self.poke(&self.st.icon_of(id, w), Poke::Hop(STEP));
-        wins::activate(w);
+        self.dock_window(w, false);
     }
     fn launch(&mut self, id: String, admin: bool) {
         self.expect();
@@ -1133,7 +1201,7 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
-            Field::Search | Field::Filter | Field::Clips | Field::Find => {}
+            Field::Search | Field::Filter | Field::Clips | Field::Find | Field::Games => {}
             Field::FolderName => self.set_field(None),
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
