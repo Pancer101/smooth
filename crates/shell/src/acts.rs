@@ -203,9 +203,13 @@ impl App {
                 self.todos_changed();
             }
             Act::Agent(id) => {
-                if self.st.toast.as_ref().is_some_and(|t| t.to == To::Thread(id.clone())) {
+                let target = To::Thread(id.clone());
+                if self.st.toast.as_ref().is_some_and(|t| t.to == target) {
                     self.st.toast = None;
                     self.dirty |= topic::NOTES;
+                }
+                if let Some(seq) = self.st.notif_islands.iter().find(|i| i.toast.to == target).map(|i| i.seq) {
+                    self.dismiss_island_seq(seq);
                 }
                 if let Some(link) = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::link(&r, &id)) {
                     self.act(Act::Url(link), at);
@@ -221,6 +225,14 @@ impl App {
                 }
             }
             Act::NoteDismiss(id) => self.dismiss(id),
+            Act::IslandDismiss(seq) => {
+                let id = self.st.notif_islands.iter().find(|i| i.seq == seq).map_or(0, |i| i.toast.note.id);
+                if id == 0 {
+                    self.dismiss_island_seq(seq);
+                } else {
+                    self.dismiss(id);
+                }
+            }
             Act::NotesClear => {
                 self.to.notes(notify::Cmd::Clear);
                 if let Some(reader) = &mut self.to.telegram {
@@ -228,8 +240,10 @@ impl App {
                 }
                 self.st.notes.clear();
                 self.st.toast = None;
+                self.dismiss_all_islands();
                 self.dirty |= topic::NOTES;
             }
+            Act::TestNotification => self.say(tr("Notification island"), tr("Notifications now appear here")),
             Act::CopyCode => {
                 if let Some(c) = self.st.code.clone() {
                     if self.copy(&c.digits) {
@@ -496,6 +510,10 @@ impl App {
         self.st.notes.retain(|n| n.id != id);
         if self.st.toast.as_ref().is_some_and(|t| t.note.id == id) {
             self.st.toast = None;
+        }
+        let seqs: Vec<u64> = self.st.notif_islands.iter().filter(|i| i.toast.note.id == id).map(|i| i.seq).collect();
+        for seq in seqs {
+            self.dismiss_island_seq(seq);
         }
         self.dirty |= topic::NOTES;
     }

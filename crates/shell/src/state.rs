@@ -43,6 +43,7 @@ pub enum What {
     Carried(isize),
     Menu(Menu),
     Tip(String),
+    NotifIsland(u64),
     Settings(Page),
     Welcome(u8),
 }
@@ -194,7 +195,9 @@ pub enum Act {
     /// Show a thread of T3 Code.
     Agent(String),
     NoteDismiss(u64),
+    IslandDismiss(u64),
     NotesClear,
+    TestNotification,
     CopyCode,
     Day(Date),
     Month,
@@ -273,6 +276,23 @@ pub struct Toast {
     pub until: Instant,
     /// Where a click leads.
     pub to: To,
+}
+
+#[derive(Clone, Debug)]
+pub struct NotifIsland {
+    pub toast: Toast,
+    pub phase: smooth_core::island::Phase,
+    pub until: Instant,
+    pub hold: Duration,
+    /// `None` shows on every screen (`IslandScreen::All`).
+    pub monitor: Option<isize>,
+    pub seq: u64,
+}
+
+impl NotifIsland {
+    pub fn shows_on(&self, monitor: isize) -> bool {
+        self.monitor.is_none_or(|m| m == monitor)
+    }
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum To {
@@ -392,6 +412,8 @@ pub struct State {
     local_seq: u64,
     pub notes_denied: bool,
     pub toast: Option<Toast>,
+    pub notif_islands: Vec<NotifIsland>,
+    pub notif_seq: u64,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
     pub code: Option<Code>,
@@ -481,6 +503,8 @@ impl State {
             local_seq: u32::MAX.into(),
             notes_denied: false,
             toast: None,
+            notif_islands: vec![],
+            notif_seq: 0,
             code: None,
             shot: None,
             volume_until: None,
@@ -576,8 +600,9 @@ impl State {
         });
         note
     }
+    /// An island can outlive its entry in the notification list.
     pub fn notification(&self, id: u64) -> Option<&os::notify::Note> {
-        self.notes.iter().chain(self.toast.iter().map(|t| &t.note)).find(|n| n.id == id)
+        self.notes.iter().chain(self.toast.iter().map(|t| &t.note)).chain(self.notif_islands.iter().map(|i| &i.toast.note)).find(|n| n.id == id)
     }
     /// The app behind a notification. Some programs send theirs under a name of their own.
     pub fn sender(&self, n: &os::notify::Note) -> String {
@@ -622,7 +647,7 @@ impl State {
     }
     pub fn pill(&self) -> Pill {
         let now = Instant::now();
-        let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
+        let toast = (!self.cfg.alerts.island).then(|| self.toast.as_ref().map(|t| t.until).filter(|t| *t > now)).flatten();
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
         if self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
@@ -719,6 +744,28 @@ mod tests {
         assert_eq!(st.notes.len(), 33);
         assert_eq!(st.notes.last(), Some(&native));
         assert_eq!(st.notes[31].at, 54);
+    }
+
+    #[test]
+    fn island_click_uses_the_matching_telegram_preview_even_after_the_list_changes() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let until = Instant::now();
+        let mut ids = Vec::new();
+        for seq in 1..=3 {
+            let note = st.telegram_note("Telegram.exe".into(), Some((format!("Chat {seq}"), String::new())), 42);
+            ids.push(note.id);
+            let toast = Toast { note, until, to: To::Sender };
+            if seq == 1 {
+                st.toast = Some(toast);
+            } else {
+                st.notif_islands.push(NotifIsland { toast, phase: smooth_core::island::Phase::Expanded, until, hold: Duration::from_secs(4), monitor: None, seq });
+            }
+        }
+        st.notes.clear();
+        assert_eq!(st.notification(ids[2]).unwrap().title, "Chat 3");
+        assert_eq!(st.notification(ids[1]).unwrap().title, "Chat 2");
+        assert_eq!(st.notification(ids[0]).unwrap().title, "Chat 1");
+        assert!(st.notification(1).is_none());
     }
 
     #[test]

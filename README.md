@@ -169,11 +169,18 @@ your computer and from the status line of Claude Code, which you can connect and
 signs in anywhere for them. The pictures of people in notifications come from the list of notifications Windows keeps, which
 is only read while the home panel, the pill or login codes need it.
 
+### Notification island
+
+Turn on **Settings → Notifications → Notification island** to show new notifications at the top of the screen.
+When the island is on, a message appears there instead of in the pill. A ring shows how much time is left.
+Choose the size, screen and animation speed, then use **Test notification** to try it.
+Click a notification to open it or right-click to dismiss it.
+
 ### Telegram Desktop
 
 For Telegram's own pop-ups, turn on **Settings → Notifications → Telegram Desktop** in Smooth.
 Smooth hides each captured pop-up and shows its preview in the notification list (Win+N).
-Your pill and Do not disturb settings still apply. Click a preview to open Telegram.
+Your pill, island and Do not disturb settings still apply. Click a preview to open Telegram.
 The original stays visible if Smooth cannot queue the preview or is running in trial mode (`--try`).
 
 The Telegram Desktop option is off by default. Windows recognizes the text of the individual pop-up locally.

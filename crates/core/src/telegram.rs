@@ -84,6 +84,9 @@ mod tests {
         cfg.home.notifications = false;
         cfg.alerts.in_pill = false;
         assert!(!cfg.reads_telegram());
+        cfg.alerts.island = true;
+        assert!(cfg.reads_telegram());
+        cfg.alerts.island = false;
         cfg.alerts.in_pill = true;
         assert!(cfg.reads_telegram());
         cfg.alerts.in_pill = false;
