@@ -980,7 +980,7 @@ mod tests {
         use super::*;
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
-        let note = |id, app: &str| smooth_platform::notify::Note { id, app: app.into(), aumid: app.into(), title: "Codex".into(), body: String::new(), at: 1, link: None, face: None };
+        let note = |id, app: &str| smooth_platform::notify::Note { id, app: app.into(), aumid: app.into(), title: "Codex".into(), body: String::new(), at: 1, link: None, face: None, asks: false };
         st.notes = vec![note(1, "Codex"), note(2, "Mail"), note(3, "Claude"), note(4, "Codex")];
         st.toast = Some(Toast { note: st.notes[0].clone(), until: std::time::Instant::now(), to: To::Sender });
         assert_eq!(st.unread_completions(), 0);

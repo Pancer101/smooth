@@ -880,7 +880,17 @@ mod tests {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         let until = Instant::now();
         let toast = |id| Toast {
-            note: os::notify::Note { id, app: "Codex".into(), aumid: smooth_core::toast::CODEX_APP.into(), title: format!("Task {id}"), body: String::new(), at: 1, link: None, face: None },
+            note: os::notify::Note {
+                id,
+                app: "Codex".into(),
+                aumid: smooth_core::toast::CODEX_APP.into(),
+                title: format!("Task {id}"),
+                body: String::new(),
+                at: 1,
+                link: None,
+                face: None,
+                asks: false,
+            },
             until,
             to: To::Sender,
         };
@@ -897,7 +907,7 @@ mod tests {
     fn notification_prefers_the_matching_sender_and_window() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         let id = smooth_core::toast::CODEX_APP;
-        let mut n = os::notify::Note { id: 1, app: "Codex".into(), aumid: id.into(), title: "Build".into(), body: String::new(), at: 1, link: None, face: None };
+        let mut n = os::notify::Note { id: 1, app: "Codex".into(), aumid: id.into(), title: "Build".into(), body: String::new(), at: 1, link: None, face: None, asks: false };
         for (hwnd, app, title) in [(10, "Other", "Build"), (11, id, "Codex"), (12, id, "Build - Codex")] {
             st.wins.push(os::wins::Win { hwnd, title: title.into(), aumid: app.into(), exe: String::new(), pid: hwnd as u32 + 50, minimized: true, monitor: 1 });
         }

@@ -310,6 +310,8 @@ pub struct SearchCfg {
 pub struct Alerts {
     pub do_not_disturb: bool,
     pub in_pill: bool,
+    /// Hide Windows banners while Smooth handles notifications.
+    pub only_ours: bool,
     /// Show notifications in an animated island at the top of the screen.
     pub island: bool,
     pub island_size: IslandSize,
@@ -474,6 +476,7 @@ impl Default for Alerts {
         Self {
             do_not_disturb: false,
             in_pill: true,
+            only_ours: true,
             island: false,
             island_size: IslandSize::Auto,
             island_screen: IslandScreen::Main,
@@ -566,6 +569,10 @@ impl Config {
         };
         c.repair();
         c
+    }
+    /// Reading for Home or login codes alone does not replace Windows banners.
+    pub fn hides_banners(&self) -> bool {
+        self.alerts.only_ours && (self.alerts.in_pill || self.alerts.island)
     }
     /// Does anything need the notifications of other programs? If not, nobody reads them.
     pub fn reads_notifications(&self) -> bool {
@@ -764,6 +771,17 @@ standalone_agents = false"#
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
+    }
+    #[test]
+    fn windows_banners_need_a_replacement() {
+        let mut c = Config::parse("[alerts]\nin_pill = true");
+        assert!(c.hides_banners());
+        c.alerts.in_pill = false;
+        assert!(c.reads_notifications() && !c.hides_banners());
+        c.alerts.island = true;
+        assert!(c.hides_banners());
+        c.alerts.only_ours = false;
+        assert!(!Config::parse(&toml::to_string(&c).unwrap()).hides_banners());
     }
     #[test]
     fn notification_island_config_round_trip() {

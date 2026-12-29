@@ -70,6 +70,8 @@ pub enum Tick {
     Paste,
     /// The picture of a screenshot reaches the pill.
     Land,
+    /// Return a Windows banner if no notification explains it.
+    Banner,
     /// What is being dragged hangs straight again.
     Level,
     Reveal,
@@ -251,6 +253,8 @@ pub struct App {
     pub shots: smooth_core::stash::ShotOffers,
     /// What Windows shows the volume in, and whether the pill does it instead.
     bubble: (isize, smooth_core::bubble::Bubble),
+    /// Only after the listener has successfully read its first list.
+    banner: Option<smooth_core::banner::Banner>,
     /// The last version of a screenshot that is being drawn on.
     pub sketch: Option<u64>,
     /// What is being dragged into another program.
@@ -367,6 +371,7 @@ impl App {
             flight: None,
             shots: Default::default(),
             bubble: Default::default(),
+            banner: None,
             sketch: None,
             taking: None,
             reveal: false,
@@ -679,6 +684,11 @@ impl App {
             }
             Tick::Paste => self.go_on_pasting(),
             Tick::Land => self.land(),
+            Tick::Banner => {
+                if self.banner.as_mut().is_some_and(|b| b.missed()) {
+                    wins::restore_banner();
+                }
+            }
             Tick::Level => self.level(),
             Tick::Transition => self.advance_transition(),
             Tick::Closing => self.advance_close(),
@@ -1158,6 +1168,16 @@ impl App {
                 }
             }
             Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
+            Msg::Windows(wins::Change::Banner) => {
+                if let Some(banner) = &mut self.banner {
+                    self.to.notes(notify::Cmd::Look);
+                    if banner.shown(Instant::now()) {
+                        wins::restore_banner();
+                    } else {
+                        self.later(Tick::Banner, 2500);
+                    }
+                }
+            }
             Msg::Windows(wins::Change::Bubble(h)) => {
                 self.bubble.0 = h;
                 if self.bubble.1.window(Instant::now()) {
@@ -1520,6 +1540,7 @@ impl App {
                 taskbar::give_back(Duration::ZERO);
             }
         }
+        self.banners();
         self.wallpaper();
         self.look_around();
     }
@@ -2216,8 +2237,20 @@ impl App {
             return;
         }
         match e {
-            notify::Event::Denied => self.st.notes_denied = true,
+            notify::Event::Denied => {
+                self.st.notes_denied = true;
+                self.banner = None;
+            }
             notify::Event::All(v, new) => {
+                let banner = self.banner.get_or_insert_default();
+                if !new.is_empty() {
+                    let now = Instant::now();
+                    banner.told(now);
+                    // Calls may arrive before or after their banner, even for a muted app.
+                    if v.iter().any(|n| n.asks && new.contains(&n.id)) && !wins::restore_banner() {
+                        banner.asked(now);
+                    }
+                }
                 self.st.notes_denied = false;
                 self.st.notes = v;
                 // Pictures of people go when their messages do.
@@ -2229,7 +2262,18 @@ impl App {
                 }
             }
         }
+        self.banners();
         self.dirty |= topic::NOTES;
+    }
+    fn banners(&mut self) {
+        let hide = self.banner.is_some() && self.st.cfg.hides_banners() && !self.run.trial && !self.run.hands_off && self.failed == 0;
+        wins::hide_banners(hide);
+        if !hide {
+            self.cancel(Tick::Banner);
+            if let Some(banner) = &mut self.banner {
+                *banner = Default::default();
+            }
+        }
     }
     pub fn quiet(&self) -> bool {
         self.st.cfg.alerts.do_not_disturb || self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none())
@@ -2273,7 +2317,7 @@ impl App {
     }
     fn say_to(&mut self, title: &str, body: &str, app: &str, aumid: String, to: To) {
         let secs = Duration::from_secs(self.st.cfg.alerts.seconds as u64);
-        let note = notify::Note { id: 0, app: app.into(), aumid, title: title.into(), body: body.into(), at: util::now(), face: None, link: None };
+        let note = notify::Note { id: 0, app: app.into(), aumid, title: title.into(), body: body.into(), at: util::now(), face: None, link: None, asks: false };
         crate::uia::announce(self, &format!("{title} {body}"));
         let toast = Toast { note, until: Instant::now() + secs, to };
         if self.st.cfg.alerts.island {
@@ -2433,7 +2477,7 @@ impl App {
                 let id = self.st.apps.iter().find(|a| a.target.eq_ignore_ascii_case(&exe)).map_or(exe, |a| a.id.clone());
                 if !self.st.cfg.alerts.muted.contains(&id) {
                     let app = self.st.app_name(&id);
-                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, link: None });
+                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, link: None, asks: false });
                 }
             }
         }
@@ -2653,7 +2697,9 @@ impl App {
             self.to.notes = now.reads_notifications().then(|| notify::start(self.link.post(Msg::Notes)));
             self.st.notes.clear();
             self.st.notes_denied = false;
+            self.banner = None;
         }
+        self.banners();
         if was.reads_agents() != now.reads_agents()
             || was.alerts.agents != now.alerts.agents
             || was.bar.standalone_agents != now.bar.standalone_agents
@@ -2730,6 +2776,7 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
+        wins::hide_banners(false);
         self.end_peek();
         self.stop_transition();
         if let Some((h, saved)) = self.t3_saved.take() {

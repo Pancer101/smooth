@@ -110,6 +110,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     at: now - (6 - id as i64) * 55,
                     link: None,
                     face: None,
+                    asks: false,
                 },
             );
         }
@@ -896,6 +897,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         at: utc - ago,
         face: None,
         link: None,
+        asks: false,
     };
     st.notes = vec![
         note(1, "Mail", "MSEdge", "Olek Kowal", "Are we still on for tomorrow? I can bring the prints.", 240),

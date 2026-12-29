@@ -119,6 +119,11 @@ To keep a notification-area icon on the bar, open quick settings and choose *Pin
 You can also use *Settings → Bar → Tray icons*. Pinned icons appear together while their apps are running.
 Drag the group to move it. When space runs out, select the count to see the rest in quick settings.
 
+Smooth hides duplicate Windows banners by default when the pill or notification island is enabled.
+Calls, alarms and reminders keep their Windows buttons. Notifications stay in Notification Center.
+To see both banners again, turn off *Settings → Notifications → Hide the banners of Windows*.
+Smooth leaves Windows settings unchanged and skips this feature in `--try` mode.
+
 ## Your taskbar always comes back
 
 Replacing a part of the system is only acceptable if it can never leave you without one.
