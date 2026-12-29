@@ -1084,3 +1084,5 @@ Replace = 取代
 Undo import = 復原匯入
 No pins could be imported. Your layout is unchanged. = 無法匯入釘選項目。版面配置未變更。
 Pins are already up to date = 所有應用程式都已釘選
+Expand = 展開
+Collapse = 收合

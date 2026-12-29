@@ -1082,3 +1082,5 @@ Replace = Csere
 Undo import = Visszavonás
 No pins could be imported. Your layout is unchanged. = Az importálás sikertelen. Az elrendezés nem változott.
 Pins are already up to date = Már minden alkalmazás ki van tűzve
+Expand = Kibontás
+Collapse = Összecsukás

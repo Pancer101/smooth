@@ -1081,3 +1081,5 @@ Replace = Nahradit
 Undo import = Vrátit import
 No pins could be imported. Your layout is unchanged. = Import se nezdařil. Rozložení se nezměnilo.
 Pins are already up to date = Všechny aplikace jsou už připnuté
+Expand = Rozbalit
+Collapse = Sbalit

@@ -1080,3 +1080,5 @@ Replace = Sostituisci
 Undo import = Annulla importazione
 No pins could be imported. Your layout is unchanged. = Importazione non riuscita. La disposizione non è cambiata.
 Pins are already up to date = Tutte le app sono già nei preferiti
+Expand = Espandi
+Collapse = Comprimi

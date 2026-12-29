@@ -1085,3 +1085,5 @@ Replace = Değiştir
 Undo import = Geri al
 No pins could be imported. Your layout is unchanged. = İçe aktarılamadı. Düzeniniz değişmedi.
 Pins are already up to date = Tüm uygulamalar zaten sabitlenmiş
+Expand = Genişlet
+Collapse = Daralt

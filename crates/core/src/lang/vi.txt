@@ -1086,3 +1086,5 @@ Replace = Thay thế
 Undo import = Hoàn tác nhập
 No pins could be imported. Your layout is unchanged. = Không thể nhập. Bố cục vẫn được giữ nguyên.
 Pins are already up to date = Tất cả ứng dụng đã được ghim
+Expand = Mở rộng
+Collapse = Thu gọn

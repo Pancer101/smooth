@@ -1087,3 +1087,5 @@ Replace = Remplacer
 Undo import = Annuler l’import
 No pins could be imported. Your layout is unchanged. = Import impossible. La disposition est inchangée.
 Pins are already up to date = Tout est déjà épinglé
+Expand = Développer
+Collapse = Réduire

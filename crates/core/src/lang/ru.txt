@@ -1082,3 +1082,5 @@ Replace = Заменить
 Undo import = Отменить импорт
 No pins could be imported. Your layout is unchanged. = Не удалось импортировать ярлыки. Раскладка не изменилась.
 Pins are already up to date = Все ярлыки уже закреплены
+Expand = Развернуть
+Collapse = Свернуть

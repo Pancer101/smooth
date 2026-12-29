@@ -1081,3 +1081,5 @@ Replace = Ersetzen
 Undo import = Rückgängig
 No pins could be imported. Your layout is unchanged. = Keine Apps importiert. Das Layout bleibt unverändert.
 Pins are already up to date = Alle Apps sind bereits angeheftet
+Expand = Ausklappen
+Collapse = Einklappen

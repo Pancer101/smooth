@@ -1080,3 +1080,5 @@ Replace = Zastąp
 Undo import = Cofnij import
 No pins could be imported. Your layout is unchanged. = Nie udało się zaimportować aplikacji. Układ pozostał bez zmian.
 Pins are already up to date = Wszystkie aplikacje są już przypięte
+Expand = Rozwiń
+Collapse = Zwiń

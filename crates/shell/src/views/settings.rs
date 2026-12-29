@@ -223,7 +223,7 @@ impl List<'_, '_, '_> {
         let points = [(-5., -1.8), (-4.2, -2.6), (0., 1.6), (4.2, -2.6), (5., -1.8), (0., 3.2)].map(|(x, y)| (8.0 + x * cos - y * sin, 8.0 + x * sin + y * cos));
         self.ui.p.contours(&[points.into()], arrow, self.ui.c.dim);
         let button = self.ui.spot(head, title, ROW_RADIUS, Act::ToggleSettingsGroup(group));
-        button.detail = if state.open(group) { tr("Close") } else { tr("Open") }.into();
+        button.detail = if state.open(group) { tr("Collapse") } else { tr("Expand") }.into();
         button.tip = Some(button.detail.clone());
     }
 

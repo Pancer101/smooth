@@ -1085,3 +1085,5 @@ Replace = Substituir
 Undo import = Desfazer importação
 No pins could be imported. Your layout is unchanged. = Não foi possível importar. O layout não foi alterado.
 Pins are already up to date = Todos os aplicativos já estão fixados
+Expand = Expandir
+Collapse = Recolher

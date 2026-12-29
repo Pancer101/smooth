@@ -1084,3 +1084,5 @@ Replace = 置き換える
 Undo import = 元に戻す
 No pins could be imported. Your layout is unchanged. = インポートできませんでした。配置に変更はありません。
 Pins are already up to date = すべてピン留め済みです
+Expand = 展開
+Collapse = 折りたたむ

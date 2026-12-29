@@ -1084,3 +1084,5 @@ Replace = 替换
 Undo import = 撤销导入
 No pins could be imported. Your layout is unchanged. = 未能导入固定项。布局未更改。
 Pins are already up to date = 所有应用均已固定
+Expand = 展开
+Collapse = 收起

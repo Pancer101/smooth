@@ -1086,3 +1086,5 @@ Replace = Replace
 Undo import = Undo import
 No pins could be imported. Your layout is unchanged. = No pins could be imported. Your layout is unchanged.
 Pins are already up to date = Pins are already up to date
+Expand = Розгорнути
+Collapse = Згорнути

@@ -40,6 +40,9 @@ notification, a volume change, a microphone or camera in use, a login code to co
   minutes before one, and when it is a video call, a click joins it. The days of a second calendar can stand below those of the
   month: the Persian, Islamic or Hebrew one, or the lunar one of China, Vietnam or Korea. The first three can also count the months.
 
+**Music controls** appear when you hover over the track in the pill. In the player, click the timeline or drag to
+choose a position. The fork also supports seeking and favourites in the Microsoft Store edition of Yandex Music.
+
 **What you copied** opens with <kbd>Win</kbd>+<kbd>V</kbd>: texts, links, colours, files, and pictures you can actually see.
 Type to search, arrows to choose, and <kbd>Enter</kbd> puts it right where you were typing. What you use often can be kept for good.
 The text in a picture can be copied, and a link becomes a QR code for your phone. How many things stay, and for how long, is up to you.
@@ -290,7 +293,7 @@ WSL can use the same command, with the path of Linux and `WSLENV=CLAUDE_CONFIG_D
 
 Turn on **Settings → Notifications → Notification island** to show new notifications at the top of the screen.
 When the island is on, a message appears there instead of in the pill. A ring shows how much time is left.
-Choose the size, screen and animation speed, then use **Test notification** to try it.
+Expand the row to choose the size, screen and animation speed. Use **Test notification** to try it.
 Click a notification to open it or right-click to dismiss it.
 
 ### Telegram Desktop
