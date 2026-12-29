@@ -4,7 +4,7 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_compose::Align;
 use smooth_core::date::{countdown, minutes, part, Part};
-use smooth_core::i18n::{capital, long_date, tr, weekday_short};
+use smooth_core::i18n::{capital, long_date, pair, tr, weekday_short};
 use smooth_core::stash::StashKind;
 use smooth_core::{rect, Rect};
 
@@ -372,7 +372,7 @@ fn loudness(ui: &mut Ui, mut r: Rect, source: &str) {
     ui.p.fill(bar, 2.0, c.track);
     ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(4.0), 4.0), 2.0, c.dim);
     ui.p.circle(bar.x + bar.w * v, bar.cy(), 5.0, c.text);
-    let spot = ui.spot(line, &format!("{}: {name}", tr("Volume")), 0.0, Act::Slide(Slide::App(s.exe.clone())));
+    let spot = ui.spot(line, &pair(tr("Volume"), &name), 0.0, Act::Slide(Slide::App(s.exe.clone())));
     (spot.role, spot.glow, spot.value) = (Role::Slider, None, v);
     spot.tip = Some(format!("{name}, {}", super::bar::percent(v)));
 }
@@ -428,9 +428,9 @@ fn timer(ui: &mut Ui, r: Rect) {
         ui.text(what, a, 12.5, 400, c.dim);
         return;
     }
-    let focus = a.cut_right(118.0);
-    let m = st.cfg.home.focus_minutes;
-    ui.button(focus, Some(g::FOCUS), &format!("{} {m}", tr("Focus")), Kind::Primary, Act::Focus);
+    let label = format!("{} {}", tr("Focus"), st.cfg.home.focus_minutes);
+    let focus = a.cut_right((ui.p.measure(&label, 13.0, 600) + 40.0).max(118.0));
+    ui.button(focus, Some(g::FOCUS), &label, Kind::Primary, Act::Focus);
     a.cut_right(8.0);
     // A time that was typed can be started without Enter too, and has more room.
     if st.drafts.get(&Field::Timer).is_some_and(|t| !t.composing() && smooth_core::quickadd::duration(&t.text).is_some()) {
@@ -442,11 +442,6 @@ fn timer(ui: &mut Ui, r: Rect) {
             ui.button(a.cut_right(w), None, &label, Kind::Normal, Act::Timer(n * 60)).label = format!("{} {label}", tr("Timer"));
             a.cut_right(6.0);
         }
-    }
-    let parsed = smooth_core::quickadd::duration(st.draft(Field::Timer));
-    if let Some(secs) = parsed {
-        ui.icon_button(a.cut_right(30.0), g::PLAY, tr("Set a timer"), Act::Timer(secs));
-        a.cut_right(4.0);
     }
     ui.spot(a, tr("Set a timer"), 10.0, Act::Field(Field::Timer)).role = Role::Field;
     ui.icon_button(a.cut_left(24.0).center(28.0, 28.0), g::TIMER, tr("Stopwatch"), Act::Stopwatch).tip = Some(tr("Stopwatch").into());
@@ -492,7 +487,7 @@ pub fn body(ui: &mut Ui) {
                 let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
                 let title = super::clips::title(i);
                 let sub = if matches!(i.kind, StashKind::Code { .. }) { super::clips::about(i) } else { String::new() };
-                let s = ui.spot(hit, &format!("{}: {title}", tr("Copy")), 12.0, Act::StashCopy(i.id));
+                let s = ui.spot(hit, &pair(tr("Copy"), &title), 12.0, Act::StashCopy(i.id));
                 s.alt = Act::Open(What::Menu(Menu::Stash(i.id)));
                 s.take = Some(i.id);
                 r.cut_left(6.0);
@@ -560,7 +555,7 @@ pub fn body(ui: &mut Ui) {
                 let n = &st.notes[row.i];
                 let mut r = a.cut_top(h);
                 let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
-                ui.spot(hit, &format!("{}: {}. {}", n.whole_sender(), n.title, n.body), 12.0, Act::NoteOpen(n.id));
+                ui.spot(hit, &pair(n.whole_sender(), format!("{}. {}", n.title, n.body)), 12.0, Act::NoteOpen(n.id)).alt = super::note::about(st, n, false).unwrap_or(Act::None);
                 r.cut_left(8.0);
                 ui.sender(n, r.cut_left(34.0).center(32.0, 32.0));
                 r.cut_left(10.0);
@@ -700,10 +695,13 @@ pub fn day(ui: &mut Ui) {
 mod tests {
     use super::*;
     use crate::ui::tests::{screen, state, Easel};
+    use smooth_core::config::Edge;
     use smooth_platform::notify::Note;
 
     fn notes(n: u32) -> Vec<Note> {
-        (1..=n).map(|id| Note { id, app: "Mail".into(), aumid: String::new(), title: "Hi".into(), body: String::new(), at: 0, face: None, link: None, source: None, tray: None, asks: false }).collect()
+        (1..=n)
+            .map(|id| Note { id, app: "Mail".into(), aumid: String::new(), title: "Hi".into(), body: String::new(), at: 0, face: None, click: None, source: None, tray: None, asks: false })
+            .collect()
     }
 
     #[test]
@@ -734,6 +732,15 @@ mod tests {
         assert_eq!(all, Some(vec![1, 3, 4, 5]), "what cannot be seen goes as well");
         st.unfolded = st.note_rows()[0].group.clone();
         assert_eq!(shown(&st), [1, 3, 4, 5, 2]);
+    }
+    #[test]
+    fn a_typed_time_has_one_button_to_start_it() {
+        let easel = Easel::new();
+        let (ctx, mut st) = (screen(1080.0), state());
+        st.drafts.insert(Field::Timer, smooth_core::edit::TextBox::new("1h 30"));
+        let out = easel.draw(&st, ctx, size(&st, ctx), draw);
+        let buttons: Vec<_> = out.spots.iter().filter(|s| s.label == tr("Set a timer") && s.role != Role::Field).map(|s| &s.act).collect();
+        assert!(matches!(buttons[..], [Act::Submit(Field::Timer)]), "{} buttons", buttons.len());
     }
     #[test]
     fn the_list_grows_with_what_waits_in_it() {
@@ -807,8 +814,8 @@ mod tests {
         });
         // 1080 lines at 100, 125, 150, 175 and 200 %, and a small laptop.
         for h in [1080.0, 864.0, 768.0, 720.0, 617.0, 540.0] {
-            for (month, floating) in [(false, false), (true, false), (false, true), (true, true)] {
-                (st.month, st.cfg.bar.floating_panels) = (month, floating);
+            for (month, floating, edge) in [false, true].into_iter().flat_map(|m| [(m, false, Edge::Bottom), (m, true, Edge::Bottom), (m, false, Edge::Left)]) {
+                (st.month, st.cfg.bar.floating_panels, st.cfg.bar.edge) = (month, floating, edge);
                 let ctx = screen(h);
                 assert!(month || !crowded_out(&st, ctx), "only the month takes the place of the list");
                 if !month && h < 730.0 {
