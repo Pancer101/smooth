@@ -41,6 +41,7 @@ pub mod search;
 pub mod secrets;
 pub mod shortcut;
 pub mod start;
+pub mod start_import;
 pub mod stash;
 pub mod stats;
 pub mod store;

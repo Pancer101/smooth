@@ -136,6 +136,24 @@ impl Drag {
 }
 
 impl Pin {
+    /// Keep a one-app folder imported from Windows. Only dissolve it when an edit leaves one app.
+    fn retain_apps(&mut self, mut keep: impl FnMut(&String) -> bool) -> bool {
+        match self {
+            Pin::App(id) => keep(id),
+            Pin::Folder(f) => {
+                let before = f.apps.len();
+                f.apps.retain(keep);
+                if f.apps.is_empty() {
+                    return false;
+                }
+                if before > 1 && f.apps.len() == 1 {
+                    *self = Pin::App(f.apps.remove(0));
+                }
+                true
+            }
+        }
+    }
+
     fn matches(&self, tile: &Tile) -> bool {
         match (self, tile) {
             (Pin::App(a), Tile::App(b)) => a == b,
@@ -174,14 +192,7 @@ impl StartPins {
                 self.0.push(Pin::App(id.into()));
             }
         } else {
-            self.0.retain_mut(|p| match p {
-                Pin::App(a) => a != id,
-                Pin::Folder(f) => {
-                    f.apps.retain(|a| a != id);
-                    true
-                }
-            });
-            self.dissolve();
+            self.0.retain_mut(|p| p.retain_apps(|a| a != id));
         }
     }
 
@@ -209,18 +220,6 @@ impl StartPins {
             Pin::Folder(f) => Some(f),
             Pin::App(_) => None,
         })
-    }
-
-    /// A folder with a single app in it is only in the way, and one with none even more.
-    fn dissolve(&mut self) {
-        for p in &mut self.0 {
-            if let Pin::Folder(f) = p {
-                if f.apps.len() == 1 {
-                    *p = Pin::App(f.apps.remove(0));
-                }
-            }
-        }
-        self.0.retain(|p| !matches!(p, Pin::Folder(f) if f.apps.is_empty()));
     }
 
     pub fn tiles(&self, folder: Option<u32>) -> Option<Vec<Tile>> {
@@ -283,11 +282,18 @@ impl StartPins {
 
     pub fn move_out(&mut self, folder: u32, app: &str) -> bool {
         let Some(i) = self.0.iter().position(|p| p.matches(&Tile::Folder(folder))) else { return false };
-        let Pin::Folder(f) = &mut self.0[i] else { return false };
-        let Some(j) = f.apps.iter().position(|a| a == app) else { return false };
-        let id = f.apps.remove(j);
-        self.0.insert(i + 1, Pin::App(id));
-        self.dissolve();
+        let mut removed = false;
+        let keep = self.0[i].retain_apps(|id| {
+            removed |= id == app;
+            id != app
+        });
+        if !removed {
+            return false;
+        }
+        self.0.insert(i + 1, Pin::App(app.to_owned()));
+        if !keep {
+            self.0.remove(i);
+        }
         true
     }
 
@@ -309,17 +315,14 @@ impl StartPins {
     pub fn repair(&mut self) {
         let mut apps = HashSet::new();
         let mut folders = HashSet::new();
-        self.0.retain_mut(|p| match p {
-            Pin::App(a) => apps.insert(a.clone()),
-            Pin::Folder(f) => {
+        self.0.retain_mut(|p| {
+            if let Pin::Folder(f) = p {
                 if !folders.insert(f.id) {
                     f.id = (1..).find(|id| folders.insert(*id)).unwrap();
                 }
-                f.apps.retain(|a| apps.insert(a.clone()));
-                true
             }
+            p.retain_apps(|id| apps.insert(id.clone()))
         });
-        self.dissolve();
     }
 }
 
@@ -461,12 +464,21 @@ mod tests {
         let mut p = folder();
         p.set_pin("a", false);
         assert_eq!(p.tiles(None).unwrap(), ["b", "c"].map(app));
-        // Both turn out to be one app, or the file was changed by hand.
+        // Both turn out to be one app.
         let mut p = folder();
         p.mend(|_| "x".into());
         assert_eq!(p.tiles(None).unwrap(), [app("x")]);
+    }
+
+    #[test]
+    fn a_named_folder_from_windows_can_have_one_app_but_not_zero() {
         let c = Config::parse("[bar]\nstart_pins = ['a', { id = 1, name = 'Work', apps = [] }, { id = 2, name = 'Play', apps = ['b'] }]");
-        assert_eq!(c.bar.start_pins.unwrap().tiles(None).unwrap(), ["a", "b"].map(app));
+        let mut p = c.bar.start_pins.unwrap();
+        assert_eq!(p.tiles(None).unwrap(), [app("a"), Tile::Folder(2)]);
+        p.set_pin("a", false);
+        assert_eq!(p.folder(2).unwrap().name, "Play");
+        assert!(p.move_out(2, "b"));
+        assert_eq!(p.tiles(None).unwrap(), [app("b")]);
     }
 
     #[test]

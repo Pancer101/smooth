@@ -278,7 +278,30 @@ impl App {
                 self.st.drafts.insert(Field::FolderName, name);
                 self.set_field(Some(Field::FolderName));
             }
-            Act::TakePins => jobs::start_pins(&self.link),
+            Act::ImportStart => {
+                if matches!(self.st.start_import, StartImport::Idle | StartImport::Failed) {
+                    let request = Instant::now();
+                    self.st.start_import = StartImport::Reading(request);
+                    self.dirty |= topic::VIEW;
+                    jobs::import_start(&self.link, request, self.st.apps.clone());
+                }
+            }
+            Act::ApplyStart(mode) => {
+                let StartImport::Ready(incoming) = std::mem::take(&mut self.st.start_import) else { return };
+                let current = self.st.start_pins();
+                let pins = smooth_core::start_import::apply(current.clone(), incoming, mode);
+                if pins != current {
+                    self.set(|c| c.bar.import_start(pins));
+                } else {
+                    self.say(tr("Pins from Windows Start"), tr("Pins are already up to date"));
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Act::CancelStartImport => {
+                self.st.start_import = StartImport::Idle;
+                self.dirty |= topic::VIEW;
+            }
+            Act::UndoStartImport => self.set(|c| c.bar.undo_start_import()),
             Act::AppFolder(name) => {
                 if !self.st.open_folders.remove(&name) {
                     self.st.open_folders.insert(name);

@@ -1983,20 +1983,12 @@ impl App {
                 st.icons.borrow_mut().insert(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
                 self.dirty |= topic::ICONS;
             }
-            Msg::StartPins(v) => {
-                let v = v.unwrap_or_default();
-                if v.is_empty() {
-                    return self.say(tr("That did not work"), tr("Windows does not tell what is pinned there"));
+            Msg::StartLayout(request, pins) => {
+                // A cancelled export may finish after a new one has started.
+                if matches!(st.start_import, StartImport::Reading(id) if id == request) {
+                    st.start_import = pins.map_or(StartImport::Failed, StartImport::Ready);
+                    self.dirty |= topic::VIEW;
                 }
-                let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
-                let shared = shared(&st.apps);
-                let ids: Vec<String> = v.iter().map(|p| smooth_core::tasks::mend_pin(&p.id, &v, &apps, &shared)).collect();
-                // The pins of the bar, which Start shows until it has its own, are on the bar anyway.
-                self.set(|c| {
-                    let pins = c.bar.start_pins.get_or_insert_default();
-                    ids.iter().for_each(|id| pins.set_pin(id, true));
-                });
-                self.say(tr("The pins are in Start now"), "");
             }
             Msg::Apps(v) => {
                 if st.apps == v {
@@ -3059,6 +3051,9 @@ impl App {
             }
         }
         let fresh = self.panel() != Some(&what);
+        if fresh && self.panel() == Some(&What::Settings(Page::Search)) {
+            self.st.start_import = StartImport::Idle;
+        }
         let was = std::mem::take(&mut self.soft);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
         self.cover();
@@ -3235,6 +3230,9 @@ impl App {
         }
         if matches!(p.what, What::Folder(..)) {
             self.st.folder = Default::default();
+        }
+        if p.what == What::Settings(Page::Search) {
+            self.st.start_import = StartImport::Idle;
         }
         if p.what == What::Games {
             // Large pictures, and quickly loaded again.
@@ -4142,6 +4140,9 @@ impl App {
         if was.bar.pins != now.bar.pins || was.bar.hidden_apps != now.bar.hidden_apps || was.bar.always_show != now.bar.always_show || was.bar.recent != now.bar.recent {
             self.windows();
         }
+        if was.bar.start_pins != now.bar.start_pins {
+            self.st.start_import = StartImport::Idle;
+        }
         if was.bar.pins != now.bar.pins || was.bar.start_pins != now.bar.start_pins {
             crate::search::pins_changed(&mut self.st);
         }
@@ -4296,6 +4297,8 @@ fn taken(covered: &[isize], screen: isize) -> bool {
 }
 #[cfg(test)]
 mod folder_tests;
+#[cfg(test)]
+mod start_import_tests;
 
 /// Start the interface and stay in it until the end.
 pub fn start(run: Run) -> Result<()> {

@@ -3,6 +3,7 @@ use crate::agents::Maker;
 use crate::color::Color;
 use crate::feeds::Town;
 use crate::shortcut::Chord;
+use crate::start::StartPins;
 use crate::stash::Stash;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -608,7 +609,9 @@ pub struct Bar {
     pub profiles: BTreeMap<String, Profile>,
     /// Start follows the bar until its first edit.
     pub start_button: StartButton,
-    pub start_pins: Option<crate::start::StartPins>,
+    pub start_pins: Option<StartPins>,
+    /// Saved atomically with the pins. Each successful import replaces the last snapshot.
+    pub start_undo: Option<StartUndo>,
     /// Persistent notification icon identities, in the order they were pinned: `guid:…`, or what `tray_key` says.
     pub tray_pins: Vec<String>,
     /// The others the way somebody has put them. New ones come last.
@@ -634,7 +637,44 @@ pub struct OnScreen {
     pub without: Vec<Island>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StartUndo {
+    previous: PreviousStart,
+    imported: StartPins,
+}
+
+/// Keep following the bar distinct from a deliberately empty grid or a missing field.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PreviousStart {
+    FollowBar,
+    Custom(StartPins),
+}
+
 impl Bar {
+    pub fn import_start(&mut self, mut imported: StartPins) {
+        imported.repair();
+        if imported.0.is_empty() || self.start_pins.as_ref() == Some(&imported) {
+            return;
+        }
+        let previous = self.start_pins.replace(imported.clone()).map_or(PreviousStart::FollowBar, PreviousStart::Custom);
+        self.start_undo = Some(StartUndo { previous, imported });
+    }
+
+    pub fn can_undo_start_import(&self) -> bool {
+        self.start_undo.as_ref().is_some_and(|undo| self.start_pins.as_ref() == Some(&undo.imported))
+    }
+
+    pub fn undo_start_import(&mut self) {
+        let matches = self.can_undo_start_import();
+        if let Some(undo) = self.start_undo.take().filter(|_| matches) {
+            self.start_pins = match undo.previous {
+                PreviousStart::FollowBar => None,
+                PreviousStart::Custom(pins) => Some(pins),
+            };
+        }
+    }
+
     pub const ALL_DRIVES: &'static str = "all";
     /// The drives the disk island is about. One that is not there may come back; until then it is the first.
     pub fn drives<'a, T>(&self, all: &'a [T], letter: impl Fn(&T) -> char) -> &'a [T] {
@@ -1289,6 +1329,7 @@ impl Default for Bar {
             start_button: StartButton::Smooth,
             profiles: BTreeMap::new(),
             start_pins: None,
+            start_undo: None,
             tray_pins: vec![],
             tray_order: vec![],
             by_tray: vec![],
@@ -1580,6 +1621,10 @@ impl Config {
         if let Some(pins) = &mut self.bar.start_pins {
             pins.repair();
         }
+        // Runs after every settings change and on load, including hand-edited files.
+        if !self.bar.can_undo_start_import() {
+            self.bar.start_undo = None;
+        }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
         for part in [&mut self.look.shadows, &mut self.look.corners] {
             *part = if part.is_finite() { part.clamp(0.0, 100.0).round() } else { 100.0 };
@@ -1653,6 +1698,77 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::start::{Folder, Pin};
+
+    fn grid(name: &str) -> StartPins {
+        StartPins(vec![Pin::App("Editor".into()), Pin::Folder(Folder { id: 7, name: name.into(), apps: vec!["B".into(), "A".into()] })])
+    }
+
+    #[test]
+    fn start_import_undo_survives_reload_and_restores_the_original_mode() {
+        for previous in [None, Some(StartPins::default()), Some(grid("Работа"))] {
+            let mut cfg = Config::default();
+            cfg.bar.start_pins = previous.clone();
+            cfg.bar.import_start(grid("Tools"));
+            cfg.bar.pins = Some(vec!["new bar pin".into()]);
+            cfg.repair();
+            let mut loaded = Config::parse(&toml::to_string_pretty(&cfg).unwrap());
+            assert_eq!(loaded.bar.start_pins, Some(grid("Tools")));
+            assert!(loaded.bar.can_undo_start_import());
+            loaded.bar.undo_start_import();
+            assert_eq!(loaded.bar.start_pins, previous);
+            assert_eq!(loaded.bar.pins, cfg.bar.pins);
+            assert!(!toml::to_string_pretty(&loaded).unwrap().contains("start_undo"));
+        }
+    }
+
+    #[test]
+    fn start_import_keeps_only_the_last_change() {
+        let mut cfg = Config::default();
+        cfg.bar.start_pins = Some(grid("Original"));
+        cfg.bar.import_start(grid("First"));
+        cfg.bar.import_start(grid("Second"));
+        cfg.bar.import_start(grid("Second"));
+        cfg.bar.import_start(StartPins::default());
+        let saved = toml::to_string_pretty(&cfg).unwrap();
+        assert!(!saved.contains("Original"));
+        let mut loaded = Config::parse(&saved);
+        loaded.bar.undo_start_import();
+        assert_eq!(loaded.bar.start_pins, Some(grid("First")));
+        loaded.bar.undo_start_import();
+        assert_eq!(loaded.bar.start_pins, Some(grid("First")));
+    }
+
+    #[test]
+    fn later_start_edits_invalidate_undo_even_before_repair_or_after_a_restart() {
+        let mut cfg = Config::default();
+        cfg.bar.start_pins = Some(grid("Old folder"));
+        cfg.bar.import_start(grid("New folder"));
+        let mut reordered = grid("New folder");
+        let Pin::Folder(folder) = &mut reordered.0[1] else { unreachable!() };
+        folder.apps.swap(0, 1);
+        for edit in [None, Some(grid("Renamed")), Some(reordered), Some(StartPins::from_bar(&["A".into()]))] {
+            let mut edited = cfg.clone();
+            edited.bar.start_pins = edit.clone();
+            assert!(!edited.bar.can_undo_start_import());
+            let mut stale = edited.clone();
+            stale.bar.undo_start_import();
+            assert_eq!(stale.bar.start_pins, edit);
+            let loaded = Config::parse(&toml::to_string_pretty(&edited).unwrap());
+            edited.repair();
+            assert_eq!(edited, loaded);
+            assert!(loaded.bar.start_undo.is_none());
+            assert!(!toml::to_string_pretty(&loaded).unwrap().contains("Old folder"));
+        }
+    }
+
+    #[test]
+    fn incomplete_snapshot_cannot_turn_a_custom_grid_into_follow_bar() {
+        let cfg = Config::parse("[bar]\nstart_pins = ['current']\n[bar.start_undo]\nimported = ['current']");
+        assert_eq!(cfg.bar.start_pins, Some(StartPins::from_bar(&["current".into()])));
+        assert!(!cfg.bar.can_undo_start_import());
+    }
+
     #[test]
     fn a_reset_touches_only_what_it_names() {
         let mut c = Config::default();

@@ -669,6 +669,19 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "welcome2" => What::Welcome(2),
         _ => match name.split_once('-') {
             // A shortcut that somebody else has, and the moment it is chosen.
+            Some(("settings", "import")) => {
+                use smooth_core::start::Tile;
+                let mut pins = st.start_pins();
+                pins.group(&Tile::App(st.taskbar_pins[2].clone()), &Tile::App(st.taskbar_pins[1].clone()), tr("Apps"));
+                st.start_import = StartImport::Ready(pins);
+                What::Settings(Page::Search)
+            }
+            Some(("settings", "imported")) => {
+                let mut pins = st.start_pins();
+                pins.0.reverse();
+                st.cfg.bar.import_start(pins);
+                What::Settings(Page::Search)
+            }
             Some(("settings", "games-clash")) => {
                 let c = smooth_core::shortcut::Chord::parse("Win+G")?;
                 st.clash = c.clash().map(|w| (c, w));

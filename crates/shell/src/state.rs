@@ -315,7 +315,10 @@ pub enum Act {
     /// Put an app into a folder, or into a new one together with another.
     Group(String, Tile),
     /// Take over what is pinned in the Start menu of Windows.
-    TakePins,
+    ImportStart,
+    ApplyStart(smooth_core::start_import::Mode),
+    CancelStartImport,
+    UndoStartImport,
     /// Open or close a folder in the list of all apps.
     AppFolder(String),
     /// Go to a letter in all apps.
@@ -683,6 +686,15 @@ impl TrayDrag {
     }
 }
 
+#[derive(Default)]
+pub enum StartImport {
+    #[default]
+    Idle,
+    Reading(Instant),
+    Ready(StartPins),
+    Failed,
+}
+
 pub struct State {
     pub cfg: Config,
     pub settings_groups: SettingsGroups,
@@ -748,6 +760,7 @@ pub struct State {
     pub folder_request: u64,
     pub folder: crate::folders::Contents,
     pub taskbar_pins: Vec<String>,
+    pub start_import: StartImport,
     /// The same pins as Windows keeps them.
     pub shortcuts: Vec<smooth_core::tasks::Shortcut>,
     pub icons: RefCell<HashMap<String, Option<Rc<Bitmap>>>>,
@@ -995,6 +1008,7 @@ impl State {
             folder_request: 0,
             folder: Default::default(),
             taskbar_pins: vec![],
+            start_import: StartImport::Idle,
             shortcuts: vec![],
             icons: Default::default(),
             wanted: Default::default(),

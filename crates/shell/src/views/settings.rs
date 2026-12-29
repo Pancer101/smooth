@@ -1310,7 +1310,29 @@ fn search(l: &mut List) {
             l.toggle(tr("Show pinned apps"), "", cfg.search.pinned, |c| c.search.pinned ^= true);
         },
         |l| {
-            l.button(tr("Pins of the Windows menu"), tr("Adds them to those here, once. What is in a folder comes as single apps"), tr("Take over"), Act::TakePins);
+            let title = tr("Pins from Windows Start");
+            match &st.start_import {
+                StartImport::Reading(_) => l.button(title, tr("Reading pins…"), tr("Cancel"), Act::CancelStartImport),
+                StartImport::Ready(pins) => {
+                    use smooth_core::start_import::{count, Mode};
+                    let folders = pins.0.iter().filter(|p| matches!(p, smooth_core::start::Pin::Folder(_))).count();
+                    let found = format!("{}  ·  {}", plural(count(pins) as u64, "shortcut", "shortcuts"), plural(folders as u64, "folder", "folders"));
+                    l.buttons(
+                        &found,
+                        tr("Add missing apps or replace all Smooth pins."),
+                        vec![(tr("Cancel"), Act::CancelStartImport), (tr("Add"), Act::ApplyStart(Mode::Add)), (tr("Replace"), Act::ApplyStart(Mode::Replace))],
+                    );
+                }
+                StartImport::Idle | StartImport::Failed => {
+                    let sub = if matches!(st.start_import, StartImport::Failed) { tr("No pins could be imported. Your layout is unchanged.") } else { tr("Keeps folder names and shortcut order.") };
+                    let mut buttons = vec![];
+                    if cfg.bar.can_undo_start_import() {
+                        buttons.push((tr("Undo import"), Act::UndoStartImport));
+                    }
+                    buttons.push((tr("Import"), Act::ImportStart));
+                    l.buttons(title, sub, buttons);
+                }
+            }
         },
     );
     l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);

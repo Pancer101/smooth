@@ -1,4 +1,6 @@
 //! Installed apps, their icons, and what is pinned to the Windows taskbar.
+pub mod start;
+
 use crate::image::{self, Pixels};
 use crate::util::{reg_bytes, reg_keys, reg_text, reg_u32, take};
 use crate::Post;
@@ -549,13 +551,13 @@ fn steam_program_icon(app: &str, px: i32) -> Option<Pixels> {
     let manifest = format!("steamapps/appmanifest_{app}.acf");
     steam_libs().into_iter().find_map(|lib| {
         let text = std::fs::read_to_string(lib.join(&manifest)).ok()?;
-        let dir = *vdf(&text, "installdir").first()?;
-        if Path::new(dir).file_name()? != dir {
+        let dir = vdf(&text, "installdir").into_iter().next()?;
+        if Path::new(&dir).file_name()?.to_str()? != dir {
             return None;
         }
-        let name = *vdf(&text, "name").first()?;
+        let name = vdf(&text, "name").into_iter().next()?;
         let files = std::fs::read_dir(lib.join("steamapps/common").join(dir)).ok()?;
-        let exe = files.flatten().map(|f| f.path()).find(|p| steam_program(p, name))?;
+        let exe = files.flatten().map(|f| f.path()).find(|p| steam_program(p, &name))?;
         in_file(&HSTRING::from(exe.to_string_lossy().replace('/', "\\")), 0, px)
     })
 }
@@ -756,7 +758,7 @@ fn shortcut_of(i: &IShellItem2) -> Option<Shortcut> {
 /// Takes a second or two.
 pub fn start_pins() -> Option<Vec<Shortcut>> {
     use smooth_core::start::{exported, Exported};
-    let pins = exported(&start_layout()?)?;
+    let pins = exported(&start::export()?)?;
     let found = pins.into_iter().filter_map(|p| match p {
         Exported::App(id) => item(&id).ok().map(|_| Shortcut { id, ..Default::default() }),
         Exported::Link(file) => {
@@ -776,29 +778,6 @@ fn game_link(file: &str) -> Option<Shortcut> {
 fn game(shortcut: &str) -> Option<&str> {
     shortcut.lines().find_map(|l| l.strip_prefix("URL=")).map(str::trim).filter(|u| u.starts_with(STEAM))
 }
-fn start_layout() -> Option<String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
-    let path = std::env::temp_dir().join(format!("smooth-{}-start.json", std::process::id()));
-    let mut c = Command::new(crate::util::system(r"WindowsPowerShell\v1.0\powershell.exe"));
-    // The path is not a part of the command, so nothing in it can be taken for one.
-    c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "Export-StartLayout -Path $env:SMOOTH_LAYOUT"]).env("SMOOTH_LAYOUT", &path);
-    let c = c.creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let mut p = c.spawn().ok()?;
-    for _ in 0..200 {
-        if !matches!(p.try_wait(), Ok(None)) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    // It has long ended, or it never will.
-    let _ = p.kill();
-    let _ = p.wait();
-    let json = crate::util::read(&path);
-    let _ = std::fs::remove_file(path);
-    json
-}
-
 /// Where Windows keeps a shortcut to each document that was opened.
 fn recent_dir() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("APPDATA")?).join(r"Microsoft\Windows\Recent"))
