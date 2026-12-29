@@ -187,9 +187,18 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.pill.at_rest = AtRest::Nothing;
             return Some(vec![]);
         }
+        "home-music" | "home-music-unsaved" => {
+            let t = st.track.as_mut()?;
+            t.app = "A025C540.Yandex.Music_vfvw9svesycw6!App".into();
+            t.can_like = true;
+            t.liked = Some(name == "home-music");
+            t.can_prev = false;
+            st.sound.sessions.push(os::audio::Session { app: t.app.clone(), exe: r"C:\Store\Y.Music.exe".into(), volume: 0.62, muted: false, playing: true });
+            What::Player
+        }
         "home" | "player" => {
             st.apps.iter_mut().find(|a| a.id == "MSEdge")?.target = r"C:\Apps\msedge.exe".into();
-            st.sound.sessions.push(os::audio::Session { exe: r"C:\Apps\msedge.exe".into(), volume: 0.65, muted: false, playing: true });
+            st.sound.sessions.push(os::audio::Session { app: String::new(), exe: r"C:\Apps\msedge.exe".into(), volume: 0.65, muted: false, playing: true });
             if name == "player" {
                 What::Player
             } else {
@@ -957,12 +966,15 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         at: Instant::now(),
         can_next: true,
         can_prev: true,
+        key: 1,
+        can_like: false,
+        liked: None,
         can_seek: true,
         source: Some(1),
         sources: 3,
     });
     let dev = |id: &str, name: &str, h| os::audio::Device { id: id.into(), name: name.into(), headphones: h };
-    let ses = |exe: &str, volume, muted| os::audio::Session { exe: exe.into(), volume, muted, playing: true };
+    let ses = |exe: &str, volume, muted| os::audio::Session { app: String::new(), exe: exe.into(), volume, muted, playing: true };
     st.sound = os::audio::Sound {
         volume: 0.62,
         muted: false,

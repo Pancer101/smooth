@@ -1,20 +1,28 @@
 //! What is playing, from whichever app plays it.
 use crate::image::{self, Pixels};
 use crate::Post;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::collections::VecDeque;
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::*;
 use windows::Storage::Streams::*;
+
 use windows_future::{AsyncStatus, IAsyncOperation};
+
+mod yandex;
+pub(crate) use yandex::seek_popup;
+pub use yandex::{recover_player, returning_to};
 
 type Session = GlobalSystemMediaTransportControlsSession;
 type Manager = GlobalSystemMediaTransportControlsSessionManager;
 
 #[derive(Clone, Debug)]
 pub struct Track {
+    /// Changes with the session or song. A drag belongs to just one track.
+    pub key: u64,
     pub app: String,
     pub title: String,
     pub artist: String,
@@ -27,11 +35,18 @@ pub struct Track {
     pub can_next: bool,
     pub can_prev: bool,
     pub can_seek: bool,
+    pub can_like: bool,
+    /// Unknown if the player exposes a button but no matching library entry.
+    pub liked: Option<bool>,
     /// Its place among all that offer something to play, and how many these are.
     pub source: Option<usize>,
     pub sources: usize,
 }
 impl Track {
+    pub fn needs_seek_preparation(&self) -> bool {
+        self.can_seek && self.app.eq_ignore_ascii_case(yandex::APP)
+    }
+
     pub fn now(&self) -> f64 {
         let p = self.position + if self.playing { self.at.elapsed().as_secs_f64() } else { 0.0 };
         if self.duration > 0.0 {
@@ -48,6 +63,7 @@ impl PartialEq for Track {
             (a, b) => a.is_none() && b.is_none(),
         };
         same_cover
+            && (self.key, self.can_like, self.liked) == (o.key, o.can_like, o.liked)
             && (&self.app, &self.title, &self.artist, self.playing, self.duration, self.can_next, self.can_prev, self.can_seek)
                 == (&o.app, &o.title, &o.artist, o.playing, o.duration, o.can_next, o.can_prev, o.can_seek)
             && (self.source, self.sources) == (o.source, o.sources)
@@ -66,7 +82,11 @@ pub enum Cmd {
     Toggle,
     Next,
     Prev,
-    Seek(f64),
+    PrepareSeek(u64),
+    Seek(u64, f64),
+    Like(u64, Option<bool>),
+    /// The full player is visible. Only then consult app-specific controls.
+    Panel(bool),
     /// Follow the one in this place.
     Source(usize),
     Players,
@@ -167,7 +187,7 @@ struct News {
 const SETTLE: Duration = Duration::from_millis(40);
 
 /// All the news of a moment, up to the first thing the user wants, which does not wait.
-fn gather(first: Cmd, rx: &Receiver<Cmd>) -> (News, Option<Cmd>) {
+fn gather(first: Cmd, inbox: &mut Inbox) -> (News, Option<Cmd>) {
     let (mut news, mut next, until) = (News::default(), first, Instant::now() + SETTLE);
     loop {
         match next {
@@ -177,7 +197,7 @@ fn gather(first: Cmd, rx: &Receiver<Cmd>) -> (News, Option<Cmd>) {
             Cmd::Changed => {}
             wish => return (news, Some(wish)),
         }
-        match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        match inbox.queued.pop_front().map(Ok).unwrap_or_else(|| inbox.rx.recv_timeout(until.saturating_duration_since(Instant::now()))) {
             Ok(c) => next = c,
             Err(_) => return (news, None),
         }
@@ -281,31 +301,88 @@ fn place<T: PartialEq>(all: &[T], one: &T, app: &str, name: impl Fn(&T) -> Strin
     })
 }
 
-fn read(s: &Session, song: &(String, String, Option<Arc<Pixels>>), all: &[Session]) -> Result<Track> {
+fn read(s: &Session, song: &(String, String, Option<Arc<Pixels>>), all: &[Session], key: u64, cmd: Cmd) -> Result<Track> {
     let i = s.GetPlaybackInfo()?;
     let c = i.Controls()?;
     let t = s.GetTimelineProperties()?;
     let playing = i.PlaybackStatus()? == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
-    let end = t.EndTime()?.Duration as f64 / TICKS - t.StartTime()?.Duration as f64 / TICKS;
+    let start = t.StartTime()?.Duration;
+    let end = t.EndTime()?.Duration;
+    let end = if end > start { end } else { t.MaxSeekTime()?.Duration };
+    let duration = end.saturating_sub(start).max(0) as f64 / TICKS;
     // The position is as old as its timestamp says.
     let stamp = t.LastUpdatedTime()?.UniversalTime as f64 / TICKS - 11_644_473_600.0;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
     let age = if playing && stamp > 1e9 { (now - stamp).clamp(0.0, 6.0 * 3600.0) } else { 0.0 };
-    Ok(Track {
+    let mut track = Track {
+        key,
         app: name(s),
         title: song.0.clone(),
         artist: song.1.clone(),
         cover: song.2.clone(),
         playing,
-        position: (t.Position()?.Duration as f64 / TICKS + age).max(0.0),
-        duration: end.max(0.0),
+        position: (t.Position()?.Duration.saturating_sub(start) as f64 / TICKS + age).max(0.0),
+        duration,
         at: Instant::now(),
         can_next: c.IsNextEnabled()?,
         can_prev: c.IsPreviousEnabled()?,
-        can_seek: c.IsPlaybackPositionEnabled()? && end > 0.0,
+        can_seek: c.IsPlaybackPositionEnabled()? && duration > 0.0,
+        can_like: false,
+        liked: None,
         source: place(all, s, &name(s), name),
         sources: all.len(),
-    })
+    };
+    if let Cmd::Seek(k, pos) = cmd {
+        if k == key && track.can_seek {
+            let ticks = (pos.clamp(0.0, duration) * TICKS) as i64;
+            if answer(s.TryChangePlaybackPositionAsync(start.saturating_add(ticks))).unwrap_or(false) {
+                (track.position, track.at) = (pos, Instant::now());
+            }
+        }
+    }
+    Ok(track)
+}
+
+// A seek may be waiting for a window to attach while the user clicks again.
+// Look ahead without consuming unrelated commands or reordering notifications.
+struct Inbox {
+    rx: Receiver<Cmd>,
+    queued: VecDeque<Cmd>,
+}
+
+impl Inbox {
+    fn seek_replaced(&mut self, key: u64) -> bool {
+        self.queued.extend(self.rx.try_iter());
+        self.queued.iter().any(|cmd| match *cmd {
+            Cmd::PrepareSeek(k) | Cmd::Seek(k, _) => k == key,
+            Cmd::Panel(false) | Cmd::Next | Cmd::Prev | Cmd::Source(_) => true,
+            _ => false,
+        })
+    }
+
+    fn next(&mut self, poll: Option<Duration>) -> Option<(News, Option<Cmd>)> {
+        loop {
+            let first = match (self.queued.pop_front(), poll) {
+                (Some(cmd), _) => cmd,
+                (None, None) => self.rx.recv().ok()?,
+                (None, Some(delay)) => match self.rx.recv_timeout(delay) {
+                    Ok(cmd) => cmd,
+                    Err(RecvTimeoutError::Timeout) => return Some((News::default(), None)),
+                    Err(RecvTimeoutError::Disconnected) => return None,
+                },
+            };
+            let (news, wish) = gather(first, self);
+            if let Some(Cmd::PrepareSeek(key) | Cmd::Seek(key, _)) = wish {
+                if self.seek_replaced(key) {
+                    if news != News::default() {
+                        return Some((news, None));
+                    }
+                    continue;
+                }
+            }
+            return Some((news, wish));
+        }
+    }
 }
 
 pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Sender<Cmd> {
@@ -333,8 +410,15 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
         let mut transports = Vec::new();
         let mut players = Vec::new();
         let mut sequence = 0;
+        let mut inbox = Inbox { rx, queued: VecDeque::new() };
+        let mut key = 0;
+        let mut panel = false;
+        let mut reader: Option<yandex::Reader> = None;
         let mut all: Vec<Session> = vec![];
         loop {
+            if let Some(Cmd::Panel(open)) = wish {
+                panel = open;
+            }
             if news.sessions {
                 all = m.GetSessions().map(|v| v.into_iter().collect()).unwrap_or_default();
                 // Windows also says so when only the current player changes: a session that is still there keeps its key
@@ -386,6 +470,8 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                 // Without news of sessions they are the ones they were, whatever object Windows hands out for them.
                 let same = matches!((&watch, &chosen), (Some(w), Some(c)) if w.session == *c || !news.sessions && !turn && name(c) == before);
                 if !same {
+                    key += 1;
+                    song = Default::default();
                     watch = chosen.and_then(|c| Watch::new(c, &own).ok());
                     news.song = true;
                 }
@@ -396,7 +482,6 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                     Some(Cmd::Toggle) => s.TryTogglePlayPauseAsync().map(|_| ()),
                     Some(Cmd::Next) => s.TrySkipNextAsync().map(|_| ()),
                     Some(Cmd::Prev) => s.TrySkipPreviousAsync().map(|_| ()),
-                    Some(Cmd::Seek(t)) => s.TryChangePlaybackPositionAsync((t * TICKS) as i64).map(|_| ()),
                     _ => Ok(()),
                 };
                 if !(news.song || again || song.0.is_empty()) && song.2.is_none() {
@@ -410,6 +495,9 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                         // Keep the same picture object when nothing changed, so nothing is redrawn.
                         let keep = song.0 == title && song.1 == artist && song.2.as_deref() == new.as_ref();
                         if !keep {
+                            if song.0 != title || song.1 != artist {
+                                key += 1;
+                            }
                             again &= song.0 == title && song.1 == artist;
                             song = (title, artist, new.map(Arc::new));
                         }
@@ -418,15 +506,50 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
             } else {
                 song = Default::default();
             }
-            let now = watch.as_ref().and_then(|w| read(&w.session, &song, &all).ok()).filter(|t| !t.title.is_empty());
-            if now != last {
+            let cmd = wish.unwrap_or(Cmd::Changed);
+            let mut now = watch.as_ref().and_then(|w| read(&w.session, &song, &all, key, cmd).ok()).filter(|t| !t.title.is_empty());
+            let mut poll = None;
+            let mut waiting = false;
+            let mut force = matches!(cmd, Cmd::Seek(..) | Cmd::Like(..));
+            if let Some(track) = now.as_mut().filter(|t| t.app.eq_ignore_ascii_case(yandex::APP)) {
+                if panel && (track.playing || matches!(cmd, Cmd::Like(..) | Cmd::Seek(..))) {
+                    poll = Some(Duration::from_secs(2));
+                }
+                if panel && reader.is_none() {
+                    reader = yandex::Reader::new();
+                }
+                if let Some(reader) = &mut reader {
+                    if panel {
+                        force |= reader.seeking();
+                        reader.update(track, cmd, &mut inbox);
+                        // Don't send the old clock over a newer local preview.
+                        waiting = reader.seeking() || (!track.can_like && reader.confirming_like(key, true)) || (force && inbox.seek_replaced(key));
+                    } else if reader.confirming_like(key, false) {
+                        // Finish a queued second click even if the player card just closed.
+                        // Keep the hidden card free of app-specific controls.
+                        reader.update(&mut track.clone(), Cmd::Panel(false), &mut inbox);
+                    }
+                    if waiting {
+                        // Keep servicing new commands while the player's clock catches up.
+                        poll = Some(Duration::from_millis(60));
+                    } else if reader.confirming_like(key, panel) {
+                        poll = Some(Duration::from_millis(100));
+                    }
+                }
+                if !panel && poll.is_none() {
+                    reader = reader.and_then(|r| r.on_close(key));
+                }
+            } else {
+                reader = None;
+            }
+            // Hold the preview until confirmed. A refusal must replace it even
+            // when the clock hasn't moved since our last message.
+            if !waiting && (now != last || force) {
                 last = now.clone();
                 post(now);
             }
-            (news, wish) = match rx.recv() {
-                Ok(c) => gather(c, &rx),
-                Err(_) => break,
-            };
+            let Some(next) = inbox.next(poll) else { break };
+            (news, wish) = next;
         }
     });
     tx
@@ -460,10 +583,36 @@ mod tests {
     #[test]
     fn news_come_together_and_wishes_at_once() {
         let (tx, rx) = channel();
+        let mut inbox = Inbox { rx, queued: VecDeque::new() };
         [Cmd::Players, Cmd::Changed, Cmd::Song, Cmd::Changed].iter().for_each(|c| tx.send(*c).unwrap());
-        assert_eq!(gather(Cmd::Changed, &rx), (News { players: true, song: true, sessions: false }, None));
+        assert_eq!(gather(Cmd::Changed, &mut inbox), (News { players: true, song: true, sessions: false }, None));
         [Cmd::Toggle, Cmd::Changed].iter().for_each(|c| tx.send(*c).unwrap());
-        assert_eq!(gather(Cmd::Sessions, &rx), (News { sessions: true, ..Default::default() }, Some(Cmd::Toggle)));
-        assert_eq!(rx.try_recv(), Ok(Cmd::Changed), "what came later is still there");
+        assert_eq!(gather(Cmd::Sessions, &mut inbox), (News { sessions: true, ..Default::default() }, Some(Cmd::Toggle)));
+        assert_eq!(inbox.rx.try_recv(), Ok(Cmd::Changed), "what came later is still there");
+    }
+    #[test]
+    fn only_the_last_seek_survives_without_losing_other_commands() {
+        let (tx, rx) = channel();
+        let mut inbox = Inbox { rx, queued: VecDeque::new() };
+        for cmd in [Cmd::PrepareSeek(1), Cmd::Seek(1, 15.), Cmd::Changed, Cmd::Players, Cmd::Like(1, Some(false)), Cmd::PrepareSeek(1), Cmd::Seek(1, 90.)] {
+            tx.send(cmd).unwrap();
+        }
+        drop(tx);
+        assert_eq!(inbox.next(None), Some((News { players: true, ..Default::default() }, Some(Cmd::Like(1, Some(false))))));
+        assert_eq!(inbox.next(None), Some((News::default(), Some(Cmd::Seek(1, 90.)))));
+        assert_eq!(inbox.next(None), None);
+    }
+
+    #[test]
+    fn an_in_flight_seek_can_be_cancelled_before_the_click() {
+        let (tx, rx) = channel();
+        let mut inbox = Inbox { rx, queued: VecDeque::new() };
+        tx.send(Cmd::Seek(2, 20.)).unwrap();
+        assert!(!inbox.seek_replaced(1));
+        tx.send(Cmd::PrepareSeek(1)).unwrap();
+        assert!(inbox.seek_replaced(1));
+        tx.send(Cmd::Panel(false)).unwrap();
+        assert!(inbox.seek_replaced(2));
+        assert_eq!(inbox.next(None), Some((News::default(), Some(Cmd::Panel(false)))));
     }
 }

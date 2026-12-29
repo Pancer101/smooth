@@ -733,6 +733,11 @@ impl App {
             (Act::Slide(s), Button::Left) => {
                 let thick = spot.r.h > 26.0;
                 self.slide(s, r, thick, x);
+                if let Slide::Seek(key) = s {
+                    if self.st.track.as_ref().is_some_and(|t| t.key == *key && t.needs_seek_preparation()) {
+                        let _ = self.to.media.send(smooth_platform::media::Cmd::PrepareSeek(*key));
+                    }
+                }
                 Grab::Slide(s.clone(), r, thick)
             }
             (Act::Field(f), Button::Left) => {
@@ -841,7 +846,14 @@ impl App {
                 self.squeeze(n, slot, false);
                 self.feel(n, slot, place, None);
             }
-            Grab::Slide(s, ..) => self.slide_end(&s),
+            Grab::Slide(s, r, thick) => {
+                // A tap on the rail may have no mouse move at all. Commit the
+                // release coordinate even if the last preview was never drawn.
+                if button == Button::Left && matches!(s, Slide::Seek(_)) {
+                    self.slide(&s, r, thick, x);
+                }
+                self.slide_end(&s);
+            }
             Grab::App(id, _) => self.drop_app(n, &id),
             Grab::Start { win, .. } => {
                 self.cancel(Tick::StartGroup);
@@ -932,9 +944,9 @@ impl App {
                 }
                 self.dirty |= topic::SOUND;
             }
-            Slide::Seek => {
-                if let Some(t) = &mut self.st.track {
-                    (t.position, t.at) = (t.duration * v as f64, Instant::now());
+            Slide::Seek(key) => {
+                if let Some(t) = self.st.track.as_ref().filter(|t| t.key == *key && t.can_seek) {
+                    self.st.seeking = Some((*key, t.duration * v as f64));
                     self.dirty |= topic::MEDIA;
                 }
             }
@@ -953,14 +965,20 @@ impl App {
         }
     }
     fn slide_end(&mut self, s: &Slide) {
-        match (s, &self.st.track) {
+        match s {
             // A song is moved once, when the finger lifts.
-            (Slide::Seek, Some(t)) => {
-                let _ = self.to.media.send(smooth_platform::media::Cmd::Seek(t.position));
+            Slide::Seek(key) => {
+                if let Some((_, pos)) = self.st.seeking.take().filter(|(k, _)| k == key) {
+                    if let Some(t) = self.st.track.as_mut().filter(|t| t.key == *key && t.can_seek) {
+                        (t.position, t.at) = (pos, Instant::now());
+                        let _ = self.to.media.send(smooth_platform::media::Cmd::Seek(*key, pos));
+                    }
+                    self.dirty |= topic::MEDIA;
+                }
             }
             // And so are the windows that end above the bar.
-            (Slide::Distance | Slide::Size, _) => self.later(Tick::Settled, 300),
-            (Slide::Volume, _) if self.st.cfg.quick.chime => {
+            Slide::Distance | Slide::Size => self.later(Tick::Settled, 300),
+            Slide::Volume if self.st.cfg.quick.chime => {
                 let _ = self.to.audio.send(audio::Cmd::Chime);
             }
             _ => {}

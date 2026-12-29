@@ -65,6 +65,8 @@ pub fn watch(pid: u32) {
             (code, since.elapsed())
         })
     };
+    // A forced exit can interrupt a seek before the player gets its region back.
+    smooth_platform::media::recover_player(pid);
     // The next copy may be there already, or come at any time. It looks after the taskbar itself.
     let put_back = || {
         if !running() {

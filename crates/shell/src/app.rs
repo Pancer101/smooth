@@ -56,6 +56,7 @@ fn measure_every(on_bar: bool, opened: bool, game: bool, looks: u32) -> Option<u
 pub enum Tick {
     Minute,
     Second,
+    MediaReturn,
     /// The next second on the clock of the bar.
     Clock,
     Stats,
@@ -324,6 +325,7 @@ pub struct App {
     listening: Option<String>,
     /// Whether the volume of single programs can be seen.
     mixing: bool,
+    media_panel: bool,
     /// Songs whose words were asked for, `None` until there is an answer.
     songs: HashMap<String, Option<Vec<Song>>>,
     /// The song to ask for next.
@@ -499,6 +501,7 @@ impl App {
             looks: 0,
             listening: None,
             mixing: false,
+            media_panel: false,
             songs: HashMap::new(),
             wish: String::new(),
             sings: false,
@@ -782,6 +785,11 @@ impl App {
         }
         // The second hand: a running timer, or a song that is being looked at.
         let card = self.music_card();
+        let panel = card && mixing;
+        if self.media_panel != panel {
+            self.media_panel = panel;
+            let _ = self.to.media.send(media::Cmd::Panel(panel));
+        }
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
         if let Some(left) = running {
@@ -976,6 +984,15 @@ impl App {
                     self.close(false);
                 }
             }
+            Tick::MediaReturn => {
+                if !self.active && !self.soft && self.music_card() {
+                    if self.screens.iter().any(|s| media::returning_to(s.input)) {
+                        self.after(Tick::MediaReturn, 100);
+                    } else {
+                        self.close(false);
+                    }
+                }
+            }
             Tick::Reveal => {
                 // A window may have come into the corner by now.
                 self.look_around();
@@ -1122,6 +1139,10 @@ impl App {
                     return;
                 }
                 self.active = on;
+                if !on && self.music_card() && media::returning_to(h) {
+                    self.after(Tick::MediaReturn, 100);
+                    return;
+                }
                 if self.tray_menu.is_some() {
                     self.tray_foreground(false);
                     return;

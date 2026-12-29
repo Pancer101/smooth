@@ -133,6 +133,70 @@ Four things learned the hard way:
 Slow work (files, network, icons, sound, media) lives on other threads and answers with messages. What the user keeps is written by
 one thread, in order (`Writer` in `core/store.rs`), and the program waits for it only at its end.
 
+## Music on Home and in the player
+
+[Dark preview](images/media-controls-dark.png) · [Light preview](images/media-controls-light.png)
+
+Home and the standalone player share a card. The selected Windows media session supplies the track
+and timeline. The clock advances locally while playing.
+Clicking the rail seeks to the release point even when the mouse hasn't moved. Dragging previews
+the time until release. A session or song change invalidates the drag.
+Players that publish a duration without allowing seeks get a read-only progress bar.
+
+The Store edition of Yandex Music 4.54 reports zero for every timestamp. While its card is visible,
+`crates/platform/src/media/yandex.rs` reads the playback strip through UI Automation with automatic focus disabled
+and checks the title and artist against the selected session. Setting the slider value moves its
+thumb without seeking.
+Smooth temporarily suppresses the restore animation and the system-drawn frame of a minimised
+or covered player. Windows can draw the shadow of the entire active frame even with an empty
+window region. Smooth applies the empty region again after restoring the player without activation,
+because resizing can replace the region. It verifies both the region and the frame before taking
+focus and restores the original rendering state once the player is back in place.
+For a minimised player, this preparation can begin on pointer down without
+taking focus. It expires after one second and never seeks on its own. On release, Smooth exposes
+just the target pixel, checks the song, duration and slider at that point, and clicks the percentage
+on the rail. A hover animation can change the rail's height without changing the target. If a
+transparent overlay covers the point, Smooth can raise the masked frame within its normal window
+group and must verify the hit again. If the point is still covered, Smooth hides the entire frame,
+requests focus and checks the song and slider again. Otherwise it skips the focus request, though
+Windows can still activate the player on click. Sending mouse input only queues the click.
+Smooth returns focus and restores the window state as soon as the thumb responds or after
+160 ms. A brief gap in the clock while the window minimises keeps the current preview.
+
+The slider's time label is a separate XAML popup. During the simulated click the window watcher
+can mask one small, non-activating popup created by the player's UI thread and owned by its frame.
+The mask stays until the popup hides, even if Smooth has already regained focus. The watcher can
+restore frame rendering and remove leftover regions after a crash.
+
+The card keeps the requested time while the media worker checks the player's clock in the background.
+The worker skips superseded seeks in the queue and checks again immediately before sending a click.
+Other commands keep their order. A late clock update from an earlier click cannot overwrite
+the latest preview during confirmation. The rail rounds to whole percentages. If the clock continues
+from the old position, Smooth can retry once. New user input or a change of focus cancels the retry.
+
+The heart invokes the player's own Like button. That button exposes no saved state, so Smooth reads
+the Store app's local Favorites playlist through a read-only SQLite connection. It matches title,
+artist credits and duration. The worker rechecks the song and button after the lookup, just before
+each toggle. If the account or recording is ambiguous, the heart stays neutral. A successful press
+with unknown state suppresses duplicate toggles for up to 900 ms or until the library reports a
+state. This also applies if the card closes and reopens during that interval.
+For a known state, the heart uses the menu foreground colour and changes immediately on press.
+The player can disable its Like button briefly while saving. Smooth keeps the heart in place
+and preserves the requested fill until the button is available again. The worker checks
+the playlist every 100 ms for up to three seconds. A rapid second press updates the desired state
+and waits for the first change to appear and at least 900 ms to pass before invoking the button
+again. A song change cancels queued presses. Other players need their own integration for likes.
+
+Volume and mute use the Windows mixer on the default output. A unique app ID on an audio process
+takes priority over matching the executable, window or package folder. A browser can share this
+volume across tabs. Ambiguous or missing matches leave the controls hidden.
+
+Use `smooth --render home-music music.png ru` for a saved track or `home-music-unsaved` for the outline.
+With the Store player running,
+`cargo test -p smooth-platform --test yandex -- --ignored` checks the timeline, available controls and mixer
+without changing playback, volume or favourites. Setting `SMOOTH_TEST_YANDEX_SEEK=1` for this test
+also seeks by ten seconds and checks the player's clock.
+
 ## Keys
 
 The low-level keyboard hook has a thread to itself and only runs a small state machine (`platform/keys.rs`, tested key by key). If the hook did

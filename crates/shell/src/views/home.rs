@@ -273,7 +273,6 @@ fn media(ui: &mut Ui, r: Rect) {
     a.cut_left(14.0);
     let mut top = a.cut_top(40.0);
     if t.sources > 1 {
-        use smooth_platform::media::Cmd;
         // With a dot for each, one goes straight to the right one. A long row of them says nothing.
         let dots = if t.sources <= 5 { t.sources } else { 0 };
         let b = top.cut_right((dots as f32 * 13.0).max(30.0));
@@ -300,6 +299,21 @@ fn media(ui: &mut Ui, r: Rect) {
         ui.icon_button(b, g::TEXT, tr("Lyrics"), Act::Tab(if on { back } else { Tab::Lyrics })).role = Role::Toggle(on);
     }
     let artist = if t.artist.is_empty() { tr("Unknown artist") } else { &t.artist };
+    if t.can_like {
+        let b = top.cut_right(34.0);
+        let b = rect(b.x, b.y - 3.0, 28.0, 28.0);
+        let action = match t.liked {
+            Some(true) => tr("Remove from favourites"),
+            Some(false) => tr("Add to favourites"),
+            None => tr("Toggle like"),
+        };
+        let (icon, ink) = if t.liked == Some(true) { (g::HEART_FILLED, c.text) } else { (g::HEART, c.dim) };
+        ui.p.icon(icon, b, 15.0, ink);
+        let label = format!("{action} · {} — {artist}", t.title);
+        let heart = ui.spot(b, &label, 14.0, Act::Media(Cmd::Like(t.key, t.liked)));
+        heart.tip = Some(action.into());
+        heart.role = t.liked.map_or(Role::Button, Role::Toggle);
+    }
     ui.text(&t.title, rect(top.x, top.y, top.w, 21.0), 14.5, 600, c.text);
     ui.text(artist, rect(top.x, top.y + 20.0, top.w, 18.0), 12.5, 400, c.dim);
     if let Some(act) = open {
@@ -309,7 +323,7 @@ fn media(ui: &mut Ui, r: Rect) {
         s.detail = t.title.clone();
     }
     let mut keys = a.cut_bottom(32.0);
-    let now = t.now();
+    let now = st.seeking.filter(|(key, _)| *key == t.key).map_or_else(|| t.now(), |(_, p)| p.min(t.duration));
     if t.duration > 0.0 {
         let whole = countdown(t.duration as i64);
         let w = ui.p.measure(&whole, 11.5, 400) + 10.0;
@@ -323,7 +337,7 @@ fn media(ui: &mut Ui, r: Rect) {
         ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(4.0), 4.0), 2.0, tint);
         if t.can_seek {
             ui.p.circle(bar.x + bar.w * v, bar.cy(), 5.0, tint.mix(c.text, 0.3));
-            let s = ui.spot(line, tr("Position"), 0.0, Act::Slide(Slide::Seek));
+            let s = ui.spot(line, tr("Position"), 0.0, Act::Slide(Slide::Seek(t.key)));
             s.role = Role::Slider;
             s.glow = None;
             s.value = v;
@@ -342,7 +356,7 @@ fn loudness(ui: &mut Ui, mut r: Rect, source: &str) {
     let windows = st.wins.iter().flat_map(|w| [w.aumid.as_str(), st.owner.get(&w.hwnd).map_or("", String::as_str)].map(|id| (id, w.exe.as_str())));
     let programs = windows.chain(app.map(|a| (a.id.as_str(), a.target.as_str())));
     let mixer = &st.sound.sessions;
-    let found = smooth_core::tasks::media_audio(source, mixer.iter().map(|s| s.exe.as_str()), programs, app.map_or("", |a| a.place.trim_end_matches('\\')));
+    let found = smooth_core::tasks::media_audio(source, mixer.iter().map(|s| (s.app.as_str(), s.exe.as_str())), programs, app.map_or("", |a| a.place.trim_end_matches('\\')));
     let Some(s) = found.and_then(|exe| mixer.iter().find(|s| s.exe == exe)) else { return };
     let (name, v) = (player_name(st, source), if s.muted { 0.0 } else { s.volume.clamp(0.0, 1.0) });
     let icon = ui.icon_button(
@@ -783,6 +797,9 @@ mod tests {
             at: std::time::Instant::now(),
             can_next: false,
             can_prev: false,
+            key: 1,
+            can_like: false,
+            liked: None,
             can_seek: false,
             source: Some(0),
             sources: 1,
