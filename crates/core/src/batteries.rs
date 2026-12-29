@@ -56,12 +56,20 @@ pub fn a7(report: &[u8]) -> Option<(u8, bool)> {
     Some((level, charging != 0xff))
 }
 
-/// MCHOSE X9. A sleeping headset still has a USB receiver, but no current reading.
+#[derive(Debug, PartialEq, Eq)]
+pub enum X9 {
+    Level(u8, bool),
+    Offline,
+    Ignore,
+}
+
+/// MCHOSE X9 on its 2.4 GHz receiver. State 00 alone does not confirm a level.
 /// See Sapd/HeadsetControl, lib/devices/mchose_x9.hpp, and BatteryHub's MCHOSE driver.
-pub fn x9(report: &[u8]) -> Option<(u8, bool)> {
+pub fn x9(report: &[u8]) -> X9 {
     match *report {
-        [0x55, 0x65, level @ 0..=100, state @ 2..=4, ..] => Some((level, state == 3)),
-        _ => None,
+        [0x55, 0x65, level @ 0..=100, state @ 2..=4, ..] => X9::Level(level, state == 3),
+        [0x55, 0x65, _, 0x1a, ..] => X9::Offline,
+        _ => X9::Ignore,
     }
 }
 
@@ -104,19 +112,28 @@ mod tests {
     }
 
     #[test]
-    fn receivers_must_report_a_live_device() {
+    fn a7_must_report_a_live_device() {
         let mut mouse = [0x11, !6, !0x37, !0x38, !0x21, !0x40, 0, 0, 0, 0, !8, !64, !1];
         assert_eq!(a7(&mouse), Some((64, true)));
         mouse[10] = !0;
         assert_eq!(a7(&mouse), None);
         assert_eq!(a7(&mouse[..9]), None);
         assert_eq!(a7(&[0x11, 0xf9, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]), None);
-        assert_eq!(x9(&[0x55, 0x65, 0x0a, 0]), None);
-        assert_eq!(x9(&[0x55, 0x65, 27, 2]), Some((27, false)));
-        assert_eq!(x9(&[0x55, 0x65, 41, 3]), Some((41, true)));
-        assert_eq!(x9(&[0x55, 0x65, 41, 26]), None);
-        assert_eq!(x9(&[0x55, 0x65, 255, 2]), None);
-        assert_eq!(x9(&[0x55, 0x66, 42, 2]), None);
+    }
+
+    #[test]
+    fn x9_distinguishes_levels_from_receiver_status() {
+        assert_eq!(x9(&[0x55, 0x65, 0x32, 2]), X9::Level(50, false));
+        assert_eq!(x9(&[0x55, 0x65, 10, 2]), X9::Level(10, false));
+        assert_eq!(x9(&[0x55, 0x65, 0, 2]), X9::Level(0, false));
+        assert_eq!(x9(&[0x55, 0x65, 41, 3]), X9::Level(41, true));
+        assert_eq!(x9(&[0x55, 0x65, 100, 4]), X9::Level(100, false));
+        assert_eq!(x9(&[0x55, 0x65, 41, 0x1a]), X9::Offline);
+        assert_eq!(x9(&[0x55, 0x65, 0x0a, 0]), X9::Ignore);
+        assert_eq!(x9(&[0x55, 0x65, 1, 0]), X9::Ignore);
+        assert_eq!(x9(&[0x55, 0x65, 255, 2]), X9::Ignore);
+        assert_eq!(x9(&[0x55, 0x66, 42, 2]), X9::Ignore);
+        assert_eq!(x9(&[0x55, 0x65, 42]), X9::Ignore);
     }
 
     #[test]

@@ -118,7 +118,9 @@ Turn on *Settings → Bar → Islands → Device batteries* to see the charge of
 Click the island for names, percentages and a refresh button. With more than three devices the bar shows the
 three lowest levels. An ≈ marks an estimate. Devices that supply no reading are left out.
 Smooth reads Bluetooth and game controller levels from Windows, standard HID battery reports and selected
-USB receivers. Readings refresh every 30 seconds while the island or its panel is visible.
+USB receivers, including the MCHOSE X9 over 2.4 GHz. The receiver can stay plugged in while the
+headset is off. Smooth shows the X9 once it reports a level. Readings refresh every 30 seconds
+while the island or its panel is visible, and when you open the panel.
 Click it to show the desktop and click again to bring your windows back. Drag it along the bar to move it.
 
 To keep a notification-area icon on the bar, open quick settings and choose *Pin icons* beside *In the background*.

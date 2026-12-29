@@ -96,7 +96,10 @@ fn from_hid(d: &DeviceInformation) -> Option<Battery> {
     let mut approximate = false;
     let (kind, (percent, charging)) = match (attr.VendorID, attr.ProductID, page, usage) {
         (0x3837, 0x100b, 0xff01, 1) if caps.FeatureReportByteLength == 65 => (DeviceKind::Mouse, mouse(*h)?),
-        (0x3837, 0x6045, 0xff90, 1) if caps.InputReportByteLength == 64 && caps.OutputReportByteLength == 64 => (DeviceKind::Headphones, headset(&path)?),
+        (0x3837, 0x6045, 0xff90, 1) if caps.InputReportByteLength == 64 && caps.OutputReportByteLength == 64 => {
+            let dev = open(&path, GENERIC_READ.0 | GENERIC_WRITE.0)?;
+            (DeviceKind::Headphones, poll_x9(|buf, write, ms| transfer(*dev, buf, write, ms))?)
+        }
         (0x054c, 0x0ce6 | 0x0df2, 1, 5) => {
             let dev = open(&path, GENERIC_READ.0)?;
             let mut buf = vec![0; caps.InputReportByteLength as usize];
@@ -191,17 +194,25 @@ fn mouse(h: HANDLE) -> Option<(u8, bool)> {
     None
 }
 
-fn headset(path: &HSTRING) -> Option<(u8, bool)> {
-    let h = open(path, GENERIC_READ.0 | GENERIC_WRITE.0)?;
-    let mut buf = [0; 64];
-    buf[..3].copy_from_slice(&[0x55, 0x65, 1]);
-    transfer(*h, &mut buf, true, 250)?;
-    // The receiver may deliver a heartbeat first.
-    let until = Instant::now() + Duration::from_millis(1500);
-    while let Some(left) = until.checked_duration_since(Instant::now()) {
-        let n = transfer(*h, &mut buf, false, left.as_millis() as u32 + 1)?;
-        if let Some(level) = batteries::x9(&buf[..n]) {
-            return Some(level);
+/// The X9 receiver can answer with just 55 65 0A 00 while the radio link comes up.
+/// Ask again on the same handle so a late reply still counts. Budget 1.5 s in total.
+fn poll_x9(mut io: impl FnMut(&mut [u8], bool, u32) -> Option<usize>) -> Option<(u8, bool)> {
+    let start = Instant::now();
+    for attempt in 1..=3 {
+        let until = start + Duration::from_millis(500 * attempt);
+        let remaining = || until.checked_duration_since(Instant::now()).map(|d| d.as_millis() as u32 + 1);
+        let mut buf = [0; 64];
+        buf[..3].copy_from_slice(&[0x55, 0x65, 1]);
+        if io(&mut buf, true, remaining()?.min(250))? != buf.len() {
+            return None;
+        }
+        while let Some(ms) = remaining() {
+            let Some(n) = io(&mut buf, false, ms) else { break };
+            match batteries::x9(&buf[..n]) {
+                batteries::X9::Level(percent, charging) => return Some((percent, charging)),
+                batteries::X9::Offline => return None,
+                batteries::X9::Ignore => continue,
+            }
         }
     }
     None
@@ -224,5 +235,38 @@ fn transfer(h: HANDLE, buf: &mut [u8], write: bool, ms: u32) -> Option<usize> {
             GetOverlappedResult(h, &ov, &mut n, true).ok()?;
         }
         Some(n as usize)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn query(replies: &[Option<[u8; 4]>]) -> (Option<(u8, bool)>, usize) {
+        let mut replies = replies.iter();
+        let mut requests = 0;
+        let level = poll_x9(|buf, write, _| {
+            if write {
+                requests += 1;
+                assert_eq!(&buf[..3], &[0x55, 0x65, 1]);
+                assert!(buf[3..].iter().all(|&b| b == 0));
+            } else {
+                let reply = replies.next()?.as_ref()?;
+                buf[..4].copy_from_slice(reply);
+            }
+            Some(buf.len())
+        });
+        (level, requests)
+    }
+
+    #[test]
+    fn x9_accepts_late_answers_and_retries_after_silence() {
+        let pending = Some([0x55, 0x65, 0x0a, 0]);
+        let live = Some([0x55, 0x65, 0x32, 2]);
+        assert_eq!(query(&[pending, live]), (Some((50, false)), 1));
+        assert_eq!(query(&[pending, None, live]), (Some((50, false)), 2));
+        assert_eq!(query(&[None, None, live]), (Some((50, false)), 3));
+        assert_eq!(query(&[pending, None, pending, None, pending]), (None, 3));
+        assert_eq!(query(&[Some([0x55, 0x65, 0, 0x1a]), live]), (None, 1));
     }
 }
