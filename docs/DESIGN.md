@@ -161,8 +161,12 @@ Players that publish a duration without allowing seeks get a read-only progress 
 The Store edition of Yandex Music 4.54 reports zero for every timestamp. While its card is visible,
 `platform/media/yandex.rs` reads the playback strip through UI Automation and checks the title and artist
 against the selected session. Setting the slider value moves its thumb without seeking.
-Smooth temporarily gives a minimised or covered player an empty window region and suppresses its
-restore animation. For a minimised player, this preparation can begin on pointer down without
+Smooth temporarily suppresses the restore animation and the system-drawn frame of a minimised
+or covered player. Windows can draw the shadow of the entire active frame even with an empty
+window region. Smooth applies the empty region again after restoring the player without activation,
+because resizing can replace the region. It verifies both the region and the frame before taking
+focus and restores the original rendering state once the player is back in place.
+For a minimised player, this preparation can begin on pointer down without
 taking focus. It expires after one second and never seeks on its own. On release, Smooth exposes
 just the target pixel, checks the song, duration and slider at that point, and clicks the percentage
 on the rail. A hover animation can change the rail's height without changing the target. If a
@@ -173,7 +177,7 @@ thumb responds or after a short timeout.
 The slider's time label is a separate XAML popup. During the simulated click the window watcher
 can mask one small, non-activating popup created by the player's UI thread and owned by its frame.
 The mask stays until the popup hides, even if Smooth has already regained focus. The watcher can
-remove leftover regions after a crash.
+restore frame rendering and remove leftover regions after a crash.
 
 The card keeps the requested time while the media worker checks the player's clock in the background.
 New commands can interrupt those checks. A late clock update from an earlier click cannot overwrite

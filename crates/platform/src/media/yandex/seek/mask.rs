@@ -4,13 +4,14 @@
 use crate::{util, wins};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
-use windows::core::{w, PCWSTR};
+use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HWND, POINT, RECT};
-use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const OWNER: PCWSTR = w!("Smooth.Yandex.Seek");
+const FRAME: PCWSTR = w!("Smooth.Yandex.Seek.Frame");
 
 // XAML creates a separate top-level time label on each press. Mask it at
 // CREATE, before XAML gives it its first non-empty rectangle.
@@ -126,24 +127,84 @@ fn clip(player: HWND, x: i32, y: i32, size: i32) -> bool {
     }
 }
 
+// DWM can draw the shadow of the full active window even when its client
+// region is empty. Changing the non-client policy can rebuild that region,
+// so suppress the frame before clipping and restore it only after hiding.
+fn frame_enabled(player: HWND) -> Result<bool, ()> {
+    let mut value = BOOL::default();
+    unsafe { DwmGetWindowAttribute(player, DWMWA_NCRENDERING_ENABLED, &mut value as *mut _ as _, size_of::<BOOL>() as u32) }.map_err(|_| ())?;
+    Ok(value.as_bool())
+}
+
+fn set_frame(player: HWND, policy: DWMNCRENDERINGPOLICY) -> Result<(), ()> {
+    unsafe { DwmSetWindowAttribute(player, DWMWA_NCRENDERING_POLICY, &policy as *const _ as _, size_of::<DWMNCRENDERINGPOLICY>() as u32) }.map_err(|_| ())
+}
+
+fn restore_frame(player: HWND, pid: u32) {
+    unsafe {
+        if GetPropW(player, FRAME).0 as usize != pid as usize {
+            return;
+        }
+        // Windows exposes the effective setting, not the original policy.
+        // Prefer normal style-based rendering if it restores that setting.
+        if set_frame(player, DWMNCRP_USEWINDOWSTYLE).is_err() || frame_enabled(player) != Ok(true) {
+            let _ = set_frame(player, DWMNCRP_ENABLED);
+        }
+        let _ = RemovePropW(player, FRAME);
+    }
+}
+
 impl Mask {
     pub fn prepare(player: HWND, minimized: bool) -> Result<Option<Self>, ()> {
         let above = if minimized { None } else { covering(player) };
         if !minimized && above.is_none() {
             return Ok(None);
         }
+        Self::apply(player, minimized, above).map(Some)
+    }
+
+    fn apply(player: HWND, minimized: bool, above: Option<HWND>) -> Result<Self, ()> {
         unsafe {
-            if GetWindowRgnBox(player, &mut RECT::default()) != RGN_ERROR || !GetPropW(player, OWNER).is_invalid() {
+            if GetWindowRgnBox(player, &mut RECT::default()) != RGN_ERROR || !GetPropW(player, OWNER).is_invalid() || !GetPropW(player, FRAME).is_invalid() {
                 return Err(());
             }
             let transition = wins::TransitionGuard::acquire(util::id(player)).ok_or(())?;
             let owner = HANDLE(std::process::id() as usize as _);
             SetPropW(player, OWNER, Some(owner)).map_err(|_| ())?;
             let mask = Self { player, minimized, above, _transition: transition };
-            if !clip(player, 0, 0, 0) || GetWindowRgnBox(player, &mut RECT::default()) != NULLREGION {
+            if frame_enabled(player)? {
+                SetPropW(player, FRAME, Some(owner)).map_err(|_| ())?;
+                set_frame(player, DWMNCRP_DISABLED)?;
+                // The frame host can still post its rounded region after
+                // the policy call returns. Let that update land first.
+                DwmFlush().map_err(|_| ())?;
+                if frame_enabled(player)? {
+                    return Err(());
+                }
+            }
+            mask.hide()?;
+            if minimized {
+                // The frame host replaces the region when resizing back from
+                // its iconic bounds. Reapply it before activating the frame.
+                let _ = ShowWindow(player, SW_SHOWNOACTIVATE);
+                mask.hide()?;
+            }
+            Ok(mask)
+        }
+    }
+
+    // A prepared window may have been resized again while the user dragged.
+    pub fn hidden(&self) -> bool {
+        unsafe { GetWindowRgnBox(self.player, &mut RECT::default()) == NULLREGION && frame_enabled(self.player) == Ok(false) }
+    }
+
+    fn hide(&self) -> Result<(), ()> {
+        unsafe {
+            if !clip(self.player, 0, 0, 0) {
                 return Err(());
             }
-            Ok(Some(mask))
+            DwmFlush().map_err(|_| ())?;
+            self.hidden().then_some(()).ok_or(())
         }
     }
 
@@ -167,6 +228,7 @@ impl Drop for Mask {
                 let _ = SetWindowPos(self.player, Some(h), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
             }
             let _ = DwmFlush();
+            restore_frame(self.player, std::process::id());
             if SetWindowRgn(self.player, None, true) != 0 {
                 let _ = RemovePropW(self.player, OWNER);
             }
@@ -182,10 +244,11 @@ pub fn recover_player(pid: u32) {
             while let Ok(h) = FindWindowExW(None, previous, class, None) {
                 previous = Some(h);
                 if pid != 0 && GetPropW(h, OWNER).0 as usize == pid as usize {
-                    SetWindowRgn(h, None, true);
                     if frame {
+                        restore_frame(h, pid);
                         wins::TransitionGuard::set(util::id(h), false);
                     }
+                    SetWindowRgn(h, None, true);
                     let _ = RemovePropW(h, OWNER);
                 }
             }
@@ -198,6 +261,31 @@ mod tests {
     use super::*;
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+
+    #[test]
+    fn a_masked_frame_has_no_shadow_and_restores_its_rendering() {
+        unsafe {
+            // Exercise the same policy and region changes without showing a window.
+            let h = CreateWindowExW(WS_EX_NOACTIVATE, w!("STATIC"), None, WS_OVERLAPPEDWINDOW, 0, 0, 320, 200, None, None, None, None).unwrap();
+            for expected in [true, false] {
+                set_frame(h, if expected { DWMNCRP_ENABLED } else { DWMNCRP_DISABLED }).unwrap();
+                DwmFlush().unwrap();
+                SetWindowRgn(h, None, false);
+                assert_eq!(frame_enabled(h), Ok(expected));
+                let mask = Mask::apply(h, false, None).unwrap();
+                assert!(mask.hidden());
+                assert!(clip(h, 0, 0, 160));
+                assert!(!mask.hidden());
+                mask.hide().unwrap();
+                assert!(mask.hidden());
+                drop(mask);
+                assert_eq!(frame_enabled(h), Ok(expected));
+                assert!(GetPropW(h, FRAME).is_invalid());
+                assert!(GetPropW(h, OWNER).is_invalid());
+            }
+            DestroyWindow(h).unwrap();
+        }
+    }
 
     #[test]
     fn only_the_players_tip_is_masked_until_hide() {

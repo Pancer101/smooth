@@ -59,7 +59,6 @@ impl Ready {
                 return None;
             }
             let mask = mask::Mask::prepare(player, true).ok()??;
-            let _ = ShowWindow(player, SW_SHOWNOACTIVATE);
             Some(Self { key, player, mask, until: Instant::now() + Duration::from_secs(1) })
         }
     }
@@ -89,10 +88,10 @@ impl Focus {
                 Some(_) => return None,
                 None => mask::Mask::prepare(player, minimized).ok()?,
             };
-            RETURN_TO.store(util::id(previous), Relaxed);
-            if minimized {
-                let _ = ShowWindow(player, SW_RESTORE);
+            if IsIconic(player).as_bool() || mask.as_ref().is_some_and(|m| !m.hidden()) {
+                return None;
             }
+            RETURN_TO.store(util::id(previous), Relaxed);
             if previous != player && GetForegroundWindow() == previous {
                 let _ = SetForegroundWindow(player);
             }
