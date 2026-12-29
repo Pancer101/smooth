@@ -23,6 +23,7 @@ pub const SLOT: f32 = 42.0;
 /// The sprite of the mark, among those of the apps, and the picture for it among the chosen ones.
 pub const START: &str = "start:";
 pub const BIN: &str = "shell:RecycleBinFolder";
+const GAMES: &str = "games:";
 /// The picture of a screenshot in the pill.
 const SHOT_H: f32 = 34.0;
 const SHOT_GAP: f32 = 6.0;
@@ -570,7 +571,7 @@ fn desks(f: &mut Flow, st: &State) {
             if st.cfg.bar.desktops == Desks::Dots {
                 let (w, col) = if on { (20.0, c.accent) } else { (7.0, c.faint) };
                 // It keeps its identity, so it stretches when it becomes the one that is shown.
-                return ui.out.sprites.push(Sprite { key: format!("desk:{}", d.id), r: cell(r, edge, w, 7.0), draw: Drawn::Dot(col), badge: None, magnify: false });
+                return ui.out.sprites.push(Sprite { pose: None, key: format!("desk:{}", d.id), r: cell(r, edge, w, 7.0), draw: Drawn::Dot(col), badge: None, magnify: false });
             }
             if on {
                 ui.p.fill(r.center(22.0, 22.0), 11.0, c.accent);
@@ -1036,10 +1037,19 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 StartButton::Picture => st.cfg.bar.icons.get(START).and_then(|p| st.icon(p)).map_or(Drawn::Mark, |b| Drawn::Icon(b, 1.0)),
                 _ => Drawn::Mark,
             };
-            ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw, badge: None, magnify: true });
+            ui.out.sprites.push(Sprite { pose: None, key: START.into(), r: a.center(icon, icon), draw, badge: None, magnify: true });
             let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
             s.alt = Act::Open(What::Menu(Menu::System));
             s.pic = Some(START.into());
+        });
+    }
+    if st.cfg.games.button {
+        f.add(SLOT, |ui, r| {
+            let a = r.center(36.0, 32.0);
+            ui.out.sprites.push(Sprite { pose: None, key: GAMES.into(), r: a.center(icon, icon), draw: Drawn::Pad, magnify: true, badge: None });
+            let s = ui.spot(a, tr("Games"), 11.0, Act::Toggle(What::Games));
+            s.tip = Some(tr("Games").into());
+            s.pic = Some(GAMES.into());
         });
     }
     let n = tasks.len().min(ctx.apps);
@@ -1078,7 +1088,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 Some(b) => Drawn::Icon(b, 1.0),
                 None => Drawn::Letter(name),
             };
-            ui.out.sprites.push(Sprite { key: key.clone(), r: icon, draw, badge, magnify: true });
+            ui.out.sprites.push(Sprite { pose: None, key: key.clone(), r: icon, draw, badge, magnify: true });
             if alert {
                 ui.p.fill(cell(r, edge, 36.0, 34.0), 11.0, c.warn.alpha(0.22));
             }
@@ -1092,7 +1102,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 };
                 let mut line = |key: String, w, col| {
                     let from = if edge.upright() { icon.bottom() - w } else { icon.x };
-                    ui.out.sprites.push(Sprite { key, r: mark(r, edge, from, w), draw: Drawn::Dot(col), badge: None, magnify: false })
+                    ui.out.sprites.push(Sprite { pose: None, key, r: mark(r, edge, from, w), draw: Drawn::Dot(col), badge: None, magnify: false })
                 };
                 line(format!("dot:{key}"), (icon.w * p.percent as f32 / 100.0).max(4.0), col);
                 line(format!("line:{key}"), icon.w, c.faint.alpha(c.faint.a * 0.6));
@@ -1111,7 +1121,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 } else {
                     c.faint
                 };
-                ui.out.sprites.push(Sprite { key: format!("dot:{key}"), r: mark(r, edge, edge.turn(r.center_point()).0 - w / 2.0, w), draw: Drawn::Dot(col), badge: None, magnify: false });
+                ui.out.sprites.push(Sprite { pose: None, key: format!("dot:{key}"), r: mark(r, edge, edge.turn(r.center_point()).0 - w / 2.0, w), draw: Drawn::Dot(col), badge: None, magnify: false });
             }
         });
     }

@@ -106,16 +106,23 @@ pub fn run(args: &[String]) -> Result<()> {
             st.keys = Some(Keys { width: views::bar::pill_width(&st, &gfx.shared, ctx), ..k });
         }
         let out = args.get(1).cloned().unwrap_or("out.png".into());
-        // The first pass finds out which pictures are needed.
-        for _ in 0..2 {
+        // The first pass finds out which pictures are needed, and those may ask for others.
+        for _ in 0..4 {
             gfx.shared.cut();
             let (w, h, px) = paint(&gfx, &st, &list, open.as_ref(), screen, scale, scroll)?;
             let wanted: Vec<String> = st.wanted.borrow_mut().drain().collect();
+            let last = wanted.is_empty();
             for k in wanted {
                 let i = crate::icons::load(&k, None).map(|p| Bitmap::new(p.w, p.h, p.bgra));
+                if i.is_none() {
+                    st.failed.borrow_mut().insert(k.clone());
+                }
                 st.icons.borrow_mut().insert(k, i);
             }
             os::image::save_png(std::path::Path::new(&out), &Pixels { w, h, bgra: px })?;
+            if last {
+                break;
+            }
         }
         for s in gfx.shared.cut() {
             eprintln!("does not fit: {s}");
@@ -280,6 +287,38 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             d.arm();
             st.pin_drag = Some(d);
             What::Start
+        }
+        // `games-wall`, `games-carousel-search`, `games-spotlight-5-real`: the look, what is searched for, which one is
+        // chosen, and the games of this computer instead of made-up ones.
+        name if name == "games" || name.starts_with("games-") => {
+            use smooth_core::config::GamesLook;
+            let has = |w: &str| name.split('-').any(|x| x == w);
+            if has("real") {
+                st.games = os::games::all(&[], &[]);
+            } else if !has("empty") {
+                games(st);
+            }
+            st.cfg.games.look = [("spotlight", GamesLook::Spotlight), ("carousel", GamesLook::Carousel), ("icons", GamesLook::Icons)].iter().find(|l| has(l.0)).map_or(GamesLook::Wall, |l| l.1);
+            st.cfg.games.backdrop = !has("plain");
+            if has("own") {
+                // Two pictures of the user's: one that every Windows has, and one that is gone.
+                st.cfg.games.pictures.insert("epic:1".into(), r"C:\Windows\Web\Wallpaper\Windows\img0.jpg".into());
+                st.cfg.games.pictures.insert("epic:3".into(), r"C:\none.png".into());
+            }
+            if has("large") {
+                st.cfg.games.cards = smooth_core::config::Size::Larger;
+            }
+            st.selected = name.split('-').find_map(|x| x.parse().ok()).unwrap_or(0);
+            if has("search") {
+                st.drafts.insert(Field::Games, TextBox::new("st"));
+            }
+            st.field = Some(Field::Games);
+            st.games_from = views::pickers::follow(st, Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 });
+            if has("menu") {
+                What::Menu(Menu::Game("epic:1".into()))
+            } else {
+                What::Games
+            }
         }
         "search" => {
             st.drafts.insert(Field::Search, TextBox::new("no"));
@@ -531,6 +570,24 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "welcome1" => What::Welcome(1),
         "welcome2" => What::Welcome(2),
         _ => match name.split_once('-') {
+            // A shortcut that somebody else has, and the moment it is chosen.
+            Some(("settings", "games-clash")) => {
+                let c = smooth_core::shortcut::Chord::parse("Win+G")?;
+                st.clash = c.clash().map(|w| (c, w));
+                What::Settings(Page::Games)
+            }
+            Some(("settings", "games-taken")) => {
+                st.clash = smooth_core::shortcut::Chord::parse("Ctrl+Alt+Shift+F12").map(|c| (c, smooth_core::shortcut::Clash::Taken));
+                What::Settings(Page::Games)
+            }
+            Some(("settings", "games-keys")) => {
+                st.learning = true;
+                What::Settings(Page::Games)
+            }
+            Some(("settings", "games-set")) => {
+                st.cfg.games.key = "Win+G".into();
+                What::Settings(Page::Games)
+            }
             Some(("settings", "pill")) => {
                 (st.cfg.pill.at_rest, st.cfg.pill.words) = (AtRest::Words, "Back at two".into());
                 st.bright = Some(70);
@@ -787,6 +844,37 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
     Ok(())
 }
 
+/// Made-up games, with pictures that every Windows has.
+fn games(st: &mut State) {
+    use smooth_core::games::{Game, Shop};
+    let all = [
+        ("Harbour Lights", Shop::Steam, "write"),
+        ("Starfall Tactics", Shop::Epic, "regedit"),
+        ("Paper Kingdoms", Shop::Steam, "hh"),
+        ("The Long Orbit", Shop::Riot, "explorer"),
+        ("Moss & Stone", Shop::Gog, "notepad"),
+        ("Night Freight", Shop::Ubisoft, "splwow64"),
+        ("Copper Coast Racing", Shop::Xbox, "bfsvc"),
+        ("Undertow", Shop::BattleNet, "HelpPane"),
+        ("Little Lighthouse", Shop::Own, "winhlp32"),
+        ("An Extraordinarily Long Name for a Game", Shop::Steam, "write"),
+    ];
+    let make = |(n, (name, shop, exe)): (usize, &(&str, Shop, &str))| Game {
+        id: format!("epic:{n}"),
+        name: name.to_string(),
+        place: format!(r"D:\Games\{n}"),
+        icon: format!(r"C:\Windows\{exe}.exe"),
+        shop: *shop,
+        ..Default::default()
+    };
+    st.games = all.iter().enumerate().map(make).collect();
+    (st.cfg.games.favourites, st.cfg.games.hidden) = (vec!["epic:1".into(), "epic:3".into()], vec!["epic:9".into()]);
+    st.cfg.games.hidden.push("epic:none".into());
+    st.cfg.games.played.insert("epic:7".into(), 1);
+    st.wins.push(os::wins::Win { hwnd: 901, title: "Starfall Tactics".into(), aumid: String::new(), exe: r"D:\Games\1\game.exe".into(), pid: 1, minimized: false, monitor: 1 });
+    st.owner.insert(901, r"D:\Games\1\game.exe".into());
+}
+
 fn new_version(newer: bool) -> Update {
     let own = Version::own();
     let item = |t: &str| Note::Item(t.into());
@@ -824,15 +912,36 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f3
         let mut ui = Ui::new(p, st, ctx);
         views::draw(&mut ui, w);
         out = ui.done();
+        if let Some(Back { pic: Some(pic), r: area, .. }) = &out.back {
+            // The compositor normally puts this picture below the controls.
+            let corner = if area.w < p.size.0 || views::bare(st, w) { 0.0 } else { views::radius(st, w, p.size) };
+            p.image(pic, *area, corner, 1.0);
+            let mut ui = Ui::new(p, st, ctx);
+            views::draw(&mut ui, w);
+            out = ui.done();
+        }
         if let Some((r, q)) = out.ring {
             p.stroke(r, q, 2.0, st.pal.accent);
         }
-        // As on the screen, where a dot goes beneath those before it.
-        for s in out.sprites.iter().rev() {
-            draw_sprite(p, &st.pal, &s.draw, s.r);
+        let draw = |s: &Sprite| {
+            // Approximate a turned card by its visible width without the compositor.
+            let r = s.pose.map_or(s.r, |o| s.r.center(s.r.w * o.scale * o.turn.to_radians().cos(), s.r.h * o.scale));
+            draw_sprite(p, &st.pal, &s.draw, r);
+            if let Some(o) = s.pose {
+                p.fill(r, CARD, Color::BLACK.alpha(o.shade));
+                if o.on {
+                    p.stroke(r, CARD, 3.0, o.frame);
+                }
+            }
             if let Some(b) = &s.badge {
                 b.draw(p, b.place(s.r));
             }
+        };
+        // Cards are stacked from the halo to the selected game. Bar dots go below the app before them.
+        if *w == What::Games {
+            out.sprites.iter().for_each(draw);
+        } else {
+            out.sprites.iter().rev().for_each(draw);
         }
         if let Some((r, c)) = out.wave {
             for i in 0..5 {
@@ -943,13 +1052,17 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], open: Option<&What>, screen: 
                 }
                 if let Some((r, what)) = &beside {
                     let r = r.offset(cut.0, cut.1);
-                    glass(p, st, r, views::radius(st, what, (r.w, r.h)));
+                    if !views::bare(st, what) {
+                        glass(p, st, r, views::radius(st, what, (r.w, r.h)));
+                    }
                     view(p, st, ctx, what, r, scroll);
                 }
             }
             Some(x) => {
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
-                glass(p, st, r, views::radius(st, x, (r.w, r.h)));
+                if !views::bare(st, x) {
+                    glass(p, st, r, views::radius(st, x, (r.w, r.h)));
+                }
                 view(p, st, ctx, x, r, scroll);
                 if let Some(f) = st.start_folder().filter(|_| *x == What::Start) {
                     let sheet = What::StartFolder(f.id);

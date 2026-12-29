@@ -57,6 +57,11 @@ What you chose for the same letters before comes first. Pinned apps can be dragg
 Below them are all apps, as tiles or as a list with letters. Start opens out of the pill, at its button or in the middle of the screen, and the web is
 searched with the engine you like, or with an address of your own.
 
+**Games** brings together games installed through Steam, Epic Games, Riot Games, Ubisoft, GOG, EA, Battle.net and Xbox.
+Type to search, mark favourites to keep them at the front, or add a game yourself. In Settings → Games, choose a button
+beside Start or a keyboard shortcut. Wall, Spotlight and Carousel open next to the bar, centred along its edge.
+Icons follows the same panel settings as the other buttons on the bar.
+
 **Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete or Ctrl+W to close.
 
 **On a touch screen** a tap is a click, a finger that rests opens the menu, and lists scroll with it and go on when they are pushed.
@@ -251,7 +256,7 @@ A program in the place of the taskbar sees more than most. None of this leaves y
   records a microphone or a camera, and only asks Windows which programs do.
 - **Screen.** Windows draws the previews of windows itself, without giving Smooth the pictures. Only the colour picker looks at the screen, at the one point
   under the pointer.
-- **Files of others.** The list of notifications of Windows, the recent files, the names of new downloads if you want to be told, the lists of games of Steam, and
+- **Files of others.** The list of notifications of Windows, the recent files, the names of new downloads if you want to be told, the lists and artwork of installed games, and
   what T3 Code, the Claude app, Codex, Copilot, OpenCode and Orca keep about limits and sessions. Changed are only the status line of Claude Code when you connect it, with a copy of the old
   file beside it, and the shortcut to a recent file that you take off the list.
 

@@ -216,7 +216,7 @@ fn removable(full: String) -> Remove {
     }
 }
 
-const LISTS: [(HKEY, &str); 3] = [
+pub(crate) const LISTS: [(HKEY, &str); 3] = [
     (HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
     (HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
     (HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
@@ -276,6 +276,10 @@ pub fn uninstall(r: &Remove) -> std::result::Result<bool, String> {
 }
 
 const STEAM: &str = "steam://rungameid/";
+/// Where Steam itself is.
+pub fn steam_root() -> Option<PathBuf> {
+    reg_text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath").map(PathBuf::from)
+}
 fn steam_libs() -> Vec<PathBuf> {
     use smooth_core::feeds::vdf;
     let Some(root) = reg_text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath") else { return vec![] };
@@ -764,6 +768,16 @@ fn link_target(lnk: &str) -> Option<String> {
     unsafe {
         let i: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(lnk), None).ok()?;
         Some(prop(&i, &PKEY_Link_TargetParsingPath)).filter(|t| !t.is_empty())
+    }
+}
+
+/// The program a shortcut starts, if that is all it does: with something handed to it, it may be anything,
+/// such as a launcher that is told which game to start.
+pub fn link_program(lnk: &str) -> Option<String> {
+    unsafe {
+        let i: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(lnk), None).ok()?;
+        let target = Some(prop(&i, &PKEY_Link_TargetParsingPath)).filter(|t| t.to_lowercase().ends_with(".exe"))?;
+        prop(&i, &PKEY_Link_Arguments).is_empty().then_some(target)
     }
 }
 

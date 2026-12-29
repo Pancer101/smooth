@@ -13,13 +13,17 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Blocks, so call it on its own thread.
-fn ask(kind: &GUID, name: &str, pattern: PCWSTR, suggest: PCWSTR) -> Option<String> {
+fn ask(kind: &GUID, name: &str, pattern: PCWSTR, suggest: PCWSTR, keep_link: bool) -> Option<String> {
     unsafe {
         CoUninitialize();
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let d: IFileDialog = CoCreateInstance(kind, None, CLSCTX_ALL).ok()?;
         let name = HSTRING::from(name);
         d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: pattern }]).ok()?;
+        if keep_link {
+            // A game shortcut can supply arguments that its program needs.
+            d.SetOptions(d.GetOptions().ok()? | FOS_NODEREFERENCELINKS).ok()?;
+        }
         if !suggest.is_null() {
             d.SetFileName(suggest).ok()?;
             d.SetDefaultExtension(w!("toml")).ok()?;
@@ -28,16 +32,19 @@ fn ask(kind: &GUID, name: &str, pattern: PCWSTR, suggest: PCWSTR) -> Option<Stri
         d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok().map(smooth_platform::util::take)
     }
 }
+pub fn game() -> Option<String> {
+    ask(&FileOpenDialog, tr("Games"), w!("*.exe;*.lnk;*.url"), PCWSTR::null(), true)
+}
 pub fn picture() -> Option<String> {
-    ask(&FileOpenDialog, tr("Picture"), w!("*.png;*.ico;*.jpg;*.jpeg;*.webp;*.bmp"), PCWSTR::null())
+    ask(&FileOpenDialog, tr("Picture"), w!("*.png;*.ico;*.jpg;*.jpeg;*.webp;*.bmp"), PCWSTR::null(), false)
 }
 pub fn program() -> Option<String> {
-    ask(&FileOpenDialog, tr("Programs"), w!("*.exe"), PCWSTR::null())
+    ask(&FileOpenDialog, tr("Programs"), w!("*.exe"), PCWSTR::null(), false)
 }
 /// A file with settings, to write into or to read from.
 pub fn settings(save: bool) -> Option<String> {
     let (kind, suggest) = if save { (&FileSaveDialog, w!("Smooth.toml")) } else { (&FileOpenDialog, PCWSTR::null()) };
-    ask(kind, tr("Settings"), w!("*.toml"), suggest)
+    ask(kind, tr("Settings"), w!("*.toml"), suggest, false)
 }
 
 /// Where the pointer is while a colour is being picked: x above, y below.

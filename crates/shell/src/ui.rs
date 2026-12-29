@@ -73,6 +73,9 @@ pub mod g {
     pub const PHONE: char = '\u{E8EA}';
     pub const PERSON: char = '\u{E77B}';
     pub const BRUSH: char = '\u{E771}';
+    pub const GAME: char = '\u{E7FC}';
+    pub const STAR: char = '\u{E734}';
+    pub const UNSTAR: char = '\u{E8D9}';
     pub const APPS: char = '\u{E71D}';
     pub const TASK_VIEW: char = '\u{E7C4}';
     pub const BAR: char = '\u{E90E}';
@@ -154,6 +157,51 @@ pub struct Sprite {
     pub badge: Option<Badge>,
     /// Grows when the pointer comes near.
     pub magnify: bool,
+    /// Only for cards: how it stands there.
+    pub pose: Option<Pose>,
+}
+/// How a card stands among others. Changing it moves the card without painting it again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose {
+    pub scale: f32,
+    /// Around its upright axis, in degrees.
+    pub turn: f32,
+    /// How dark it is, from 0 to 1.
+    pub shade: f32,
+    /// The chosen one has a frame, in this colour.
+    pub on: bool,
+    pub frame: Color,
+}
+/// Corner radius of a card.
+pub const CARD: f32 = 16.0;
+/// A game to choose.
+#[derive(Clone)]
+pub struct Card {
+    pub pic: Option<Rc<Bitmap>>,
+    pub logo: Option<Rc<Bitmap>>,
+    /// Shown when there is no picture.
+    pub icon: Option<Rc<Bitmap>>,
+    /// Empty while its picture is on the way.
+    pub name: String,
+    pub tint: Color,
+    pub open: bool,
+    pub star: bool,
+    /// Has a button to start it.
+    pub play: bool,
+}
+impl PartialEq for Card {
+    fn eq(&self, o: &Self) -> bool {
+        let pics = |c: &Card| [&c.pic, &c.logo, &c.icon].map(|b| b.as_ref().map(Rc::as_ptr));
+        pics(self) == pics(o) && (&self.name, self.tint, self.open, self.star, self.play) == (&o.name, o.tint, o.open, o.star, o.play)
+    }
+}
+/// A picture under everything on a page. The next one fades in over it.
+#[derive(Clone)]
+pub struct Back {
+    pub key: String,
+    pub r: Rect,
+    /// `None` while it is on the way; what is there stays until then.
+    pub pic: Option<Rc<Bitmap>>,
 }
 /// What an app wants to say on its icon.
 #[derive(Clone)]
@@ -207,6 +255,12 @@ pub enum Drawn {
     Mark,
     /// The same as four plain squares.
     Squares,
+    /// The controller of the games.
+    Pad,
+    Card(Card),
+    /// Light around whatever is on top of it, as strong as the colour is opaque. The place is that of the light, larger on
+    /// every side by how far it reaches.
+    Glow(Color, f32),
 }
 impl Drawn {
     /// Whether it is the sign of Start, which turns while that is open.
@@ -220,7 +274,9 @@ impl PartialEq for Drawn {
             (Drawn::Icon(a, x), Drawn::Icon(b, y)) => Rc::ptr_eq(a, b) && x == y,
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
-            (Drawn::Mark, Drawn::Mark) | (Drawn::Squares, Drawn::Squares) => true,
+            (Drawn::Mark, Drawn::Mark) | (Drawn::Squares, Drawn::Squares) | (Drawn::Pad, Drawn::Pad) => true,
+            (Drawn::Card(a), Drawn::Card(b)) => a == b,
+            (Drawn::Glow(a, x), Drawn::Glow(b, y)) => a == b && x == y,
             _ => false,
         }
     }
@@ -242,6 +298,7 @@ pub struct Out {
     /// The selection frame; it glides between places.
     pub ring: Option<(Rect, f32)>,
     pub sprites: Vec<Sprite>,
+    pub back: Option<Back>,
     pub wave: Option<(Rect, Color)>,
     pub thumbs: Vec<(isize, Rect)>,
     /// Text too long for its place: it scrolls by.
@@ -601,6 +658,24 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
         Drawn::Letter(n) => letter(p, c, n, r),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
+        Drawn::Card(x) => crate::views::pickers::card(p, x, r),
+        Drawn::Glow(col, reach) => {
+            for i in 0..22 {
+                let d = i as f32 * reach / 22.0;
+                p.fill(r.inset(d, d), CARD + reach - d, col.alpha((0.0035 + 0.0024 * i as f32) * col.a));
+            }
+        }
+        // A controller as soft as the mark beside it, in the same two colours.
+        Drawn::Pad => {
+            let u = r.h / 26.0;
+            let part = |x: f32, y: f32, w: f32, h: f32, col| p.fill(rect(r.cx() + (x - w / 2.0) * u, r.cy() + (y - h / 2.0) * u, w * u, h * u), w.min(h) * u * 0.5, col);
+            let light = c.accent.mix(c.text, 0.55);
+            p.fill(r.center(20.0 * u, 12.0 * u), 5.2 * u, c.accent);
+            part(-4.7, 0.0, 5.4, 1.9, light);
+            part(-4.7, 0.0, 1.9, 5.4, light);
+            part(3.1, 1.6, 2.6, 2.6, light);
+            part(6.3, -1.6, 2.6, 2.6, light);
+        }
         // Four drops around a point, or four squares; the same in every language.
         Drawn::Mark | Drawn::Squares => {
             for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {

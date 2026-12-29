@@ -2,6 +2,7 @@
 use crate::agents::Maker;
 use crate::color::Color;
 use crate::feeds::Town;
+use crate::shortcut::Chord;
 use crate::stash::Stash;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -132,6 +133,10 @@ choice!(
     /// The date on the bar: `Thu 14`, the short one of Windows, or that one with the day of the week in front.
     DateShows { Day, Windows, Full, Off }
 );
+choice!(
+    /// What the games are chosen from: cards on a wall, one in front of its own picture, a ring of covers, or plain icons.
+    GamesLook { Wall, Spotlight, Carousel, Icons }
+);
 choice!(Glass { Live, Wallpaper, Solid });
 choice!(
     /// The thin line around the glass.
@@ -148,6 +153,18 @@ choice!(
     Saving { Windows, Always, Never }
 );
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
+choice!(Size { Normal, Small, Large, Larger });
+impl Size {
+    pub fn factor(self) -> f32 {
+        match self {
+            Size::Small => 0.88,
+            Size::Normal => 1.0,
+            Size::Large => 1.14,
+            Size::Larger => 1.3,
+        }
+    }
+}
+
 choice!(Clock { Auto, H24, H12 });
 choice!(
     /// Size of the top notification island. `Auto` follows the app's general size.
@@ -1064,6 +1081,30 @@ pub struct Alerts {
 pub struct Games {
     pub step_aside: bool,
     pub exes: Vec<String>,
+    /// The page of games has a button on the bar.
+    pub button: bool,
+    /// The shortcut that opens it, such as `Ctrl+Alt+G`; none if empty.
+    pub key: String,
+    /// Listed by name, not by when they were played.
+    pub by_name: bool,
+    pub look: GamesLook,
+    /// How large its cards are.
+    pub cards: Size,
+    /// Fill the panel with the picture of the chosen game.
+    pub backdrop: bool,
+    /// The first click on a card already starts the game.
+    pub one_click: bool,
+    /// Name the shop of a game.
+    pub shops: bool,
+    /// Ids of games, as in the three below.
+    pub favourites: Vec<String>,
+    pub hidden: Vec<String>,
+    /// The picture the user chose for a game, by its id.
+    pub pictures: BTreeMap<String, String>,
+    /// App ids and paths of what no shop knows.
+    pub added: Vec<String>,
+    /// When each was started from here last.
+    pub played: BTreeMap<String, i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1332,9 +1373,30 @@ impl Default for Alerts {
         }
     }
 }
+impl Games {
+    pub fn chord(&self) -> Option<Chord> {
+        Chord::parse(&self.key)
+    }
+}
 impl Default for Games {
     fn default() -> Self {
-        Self { step_aside: true, exes: vec![] }
+        Self {
+            step_aside: true,
+            exes: vec![],
+            button: true,
+            key: String::new(),
+            by_name: false,
+            look: GamesLook::Wall,
+            cards: Size::Normal,
+            backdrop: true,
+            one_click: false,
+            shops: true,
+            favourites: vec![],
+            hidden: vec![],
+            pictures: BTreeMap::new(),
+            added: vec![],
+            played: BTreeMap::new(),
+        }
     }
 }
 impl Default for Feeds {
@@ -1464,6 +1526,7 @@ impl Config {
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
+        self.games.key = self.games.chord().map(|c| c.to_string()).unwrap_or_default();
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
         self.home.break_minutes = self.home.break_minutes.clamp(0, 60);
@@ -1672,6 +1735,17 @@ mod tests {
         c.bar.floating_panels = true;
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
+        // What was written before there was a choice.
+        let old = Config::parse("[games]\nby_name = true\nlook = \"hologram\"").games;
+        assert_eq!((old.look, old.backdrop), (GamesLook::Wall, true));
+        // One that is no shortcut is none, and one written by hand gets its usual form.
+        for (key, now) in [("true", ""), ("\"G\"", ""), ("\"win + g\"", "Win+G"), ("\"Ctrl+Alt+F5\"", "Ctrl+Alt+F5")] {
+            assert_eq!(Config::parse(&format!("[games]\nkey = {key}")).games.key, now);
+        }
+        c.games.look = GamesLook::Carousel;
+        c.games.pictures.insert("riot:a.live".into(), r"D:\a.png".into());
+        c.games.added = vec![r"D:\x y.exe".into()];
+        c.games.played.insert("steam://rungameid/10".into(), 1_798_000_000);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
         c.bar.pins = Some(vec![]);
         assert!(Config::parse(&toml::to_string_pretty(&c).unwrap()).bar.profiles.is_empty(), "nobody needs it any more");

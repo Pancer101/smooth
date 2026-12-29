@@ -315,6 +315,12 @@ pub struct Bitmap {
 }
 
 impl Bitmap {
+    /// The colour that stands for it, if it has any. Looks at some thousand pixels, however large it is.
+    pub fn colour(&self) -> Option<Color> {
+        let step = (self.bgra.len() / 4 / 4096).max(1) | 1;
+        let some: Vec<u8> = self.bgra.as_chunks::<4>().0.iter().step_by(step).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
+        smooth_shapes::color::accent(&some)
+    }
     pub fn new(w: u32, h: u32, bgra: Vec<u8>) -> Rc<Bitmap> {
         assert_eq!(bgra.len(), (w * h * 4) as usize);
         Rc::new(Bitmap { w, h, bgra, gpu: RefCell::new(None) })
@@ -641,6 +647,10 @@ impl<'a> Painter<'a> {
     }
     /// The image covering `a` (cropped, never stretched), with rounded corners.
     pub fn image(&self, b: &Bitmap, a: Rect, radius: f32, opacity: f32) {
+        self.image_part(b, a, 0.5, radius, opacity);
+    }
+    /// The same, but of a picture that is too wide the part around `at`, from 0 on the left to 1 on the right.
+    pub fn image_part(&self, b: &Bitmap, a: Rect, at: f32, radius: f32, opacity: f32) {
         if !self.sees(a) {
             return;
         }
@@ -648,7 +658,7 @@ impl<'a> Painter<'a> {
         let a = self.at(a);
         let k = (a.w / b.w as f32).max(a.h / b.h as f32);
         let (w, h) = (b.w as f32 * k, b.h as f32 * k);
-        let m = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: a.cx() - w / 2.0, M32: a.cy() - h / 2.0 };
+        let m = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: a.x + (a.w - w) * at, M32: a.cy() - h / 2.0 };
         unsafe {
             let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
             let bp = D2D1_BRUSH_PROPERTIES { opacity, transform: m };

@@ -10,7 +10,7 @@ use std::cmp::Ordering;
 
 pub const GAP: f32 = 8.0;
 /// How far panels stay from the edges of the screen at least.
-const MARGIN: f32 = 8.0;
+pub const MARGIN: f32 = 8.0;
 /// How deep the strip is that is kept free for the bar.
 pub fn strip(st: &State) -> f32 {
     st.cfg.bar.distance + bar::PILL_H + 4.0
@@ -54,7 +54,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         items.retain(|i| i.kind != Island::Pill);
     }
     // The apps take what the others leave.
-    let always = if bar.recycle_bin { 2.0 } else { 1.0 } * bar::SLOT;
+    let always = (1 + usize::from(bar.recycle_bin) + usize::from(st.cfg.games.button)) as f32 * bar::SLOT;
     let owner = grown.map(|(i, _)| i);
     let (n, titles) = (st.tasks_on(ctx.monitor).len(), bar::titles(st, *ctx).1);
     loop {

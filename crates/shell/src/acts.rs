@@ -17,7 +17,7 @@ use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::toast::Click;
 use smooth_core::{feeds, quickadd, rect, Rect};
-use smooth_platform::{apps, audio, clipboard, desks, media, net, notify, power, stats, taskbar, tray, util, vault, wallpaper, wins};
+use smooth_platform::{apps, audio, clipboard, desks, games, media, net, notify, power, stats, taskbar, tray, util, vault, wallpaper, wins};
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
 
@@ -172,6 +172,54 @@ impl App {
             Act::One(id, w) => self.turn_to(&self.st.icon_of(&id, w), &[w]),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
             Act::Launch(id) => self.launch(id, false),
+            Act::Play(id) => {
+                let Some(g) = self.st.game(&id).cloned() else { return };
+                // One that is running only comes to the front.
+                if let Some(h) = self.st.game_windows(&g).first().map(|w| w.hwnd) {
+                    self.close(false);
+                    return wins::activate(h);
+                }
+                self.set(|c| {
+                    c.games.played.insert(id, util::now());
+                });
+                self.expect();
+                self.close(false);
+                let link = self.link.clone();
+                util::thread("play", move || {
+                    if !games::launch(&g) {
+                        link.send(jobs::Msg::NotStarted(g.name));
+                    }
+                });
+            }
+            Act::Game(i) => {
+                self.set_field(Some(Field::Games));
+                self.choose_game(i);
+            }
+            Act::AddGame => {
+                self.close(false);
+                jobs::choose_game(&self.link);
+            }
+            Act::ChoosePicture(id) => {
+                self.close(false);
+                jobs::choose_picture(&self.link, id);
+            }
+            Act::ResetPicture(id) => self.set(|c| {
+                c.games.pictures.remove(&id);
+            }),
+            Act::FindGames => {
+                let st = &self.st;
+                let icons: Vec<String> = st.games.iter().flat_map(|g| crate::views::games::icons(st, g)).collect();
+                st.icons.borrow_mut().retain(|k, _| !crate::icons::of_game(k) && !icons.contains(k));
+                st.failed.borrow_mut().clear();
+                st.tints.borrow_mut().clear();
+                // Which looks for the games as well.
+                self.open(What::Games, Some(at.monitor), None);
+            }
+            Act::Learn(on) => self.learn(on),
+            Act::Shortcut(c) => {
+                self.learn(false);
+                self.set(|s| s.games.key = c.map(|c| c.to_string()).unwrap_or_default());
+            }
             Act::Admin(id) => self.launch(id, true),
             Act::Jump(exe, args) => {
                 self.expect();
@@ -1041,7 +1089,7 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
-            Field::Search | Field::Filter | Field::Clips | Field::Find => {}
+            Field::Search | Field::Filter | Field::Clips | Field::Find | Field::Games => {}
             Field::FolderName => self.set_field(None),
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();

@@ -94,6 +94,11 @@ pub enum Msg {
     /// The id and the name of an app that is gone, or what went wrong.
     Uninstalled(String, String, Result<(), String>),
     Apps(Vec<os::apps::App>),
+    Games(Vec<smooth_core::games::Game>),
+    /// The name of a game that Windows could not start.
+    NotStarted(String),
+    /// Something to list with the games.
+    AddGame(String),
     /// Installed apps changed on this computer.
     AppsChanged,
     /// Something was written in our own folder, by us or by somebody else.
@@ -138,6 +143,8 @@ pub enum Msg {
     Kept(Result<(), String>),
     /// Settings from such a file; `None` if there are none in it.
     Loaded(Option<Box<Config>>),
+    /// The same for the card of a game, and whether it can be read.
+    ChosenPicture(String, String, bool),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
 }
@@ -361,6 +368,26 @@ pub fn eject(link: &Link, d: os::drives::Drive) {
     thread("eject", move || {
         let done = os::drives::eject(&d);
         link.send(Msg::Ejected(d, done));
+    });
+}
+static GAMES: AtomicU64 = AtomicU64::new(0);
+/// Look for games. `own`: what the user added.
+pub fn games(link: &Link, apps: Vec<os::apps::App>, own: Vec<String>) {
+    let link = link.clone();
+    let turn = GAMES.fetch_add(1, SeqCst) + 1;
+    thread("games", move || {
+        let v = os::games::all(&apps, &own);
+        if GAMES.load(SeqCst) == turn {
+            link.send(Msg::Games(v));
+        }
+    });
+}
+pub fn choose_game(link: &Link) {
+    let link = link.clone();
+    thread("game", move || {
+        if let Some(p) = crate::pick::game() {
+            link.send(Msg::AddGame(p));
+        }
     });
 }
 /// Remove an app, and tell when it is gone. An uninstaller asks questions and starts others to do the
@@ -809,6 +836,16 @@ pub fn wallpaper(link: &Link, screens: Vec<(isize, i32, i32, i32, i32)>, blur: b
     });
 }
 
+/// Let the user choose a picture for a game card.
+pub fn choose_picture(link: &Link, id: String) {
+    let link = link.clone();
+    thread("picture", move || {
+        if let Some(p) = crate::pick::picture() {
+            let fine = os::image::load(&p, 64).is_ok();
+            link.send(Msg::ChosenPicture(id, p, fine));
+        }
+    });
+}
 /// Let the user choose a picture for an app.
 pub fn choose_icon(link: &Link, id: String) {
     let link = link.clone();

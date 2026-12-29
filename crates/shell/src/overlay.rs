@@ -12,7 +12,7 @@ use smooth_compose::parts::{CountdownRing, Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, Glass, GlassStyle, Layer, Shape, Thumbs};
 use smooth_core::color::Color;
-use smooth_core::config::{Backing, Corner, Edge, Island, StartAt, SwitcherAt, TrayDrop};
+use smooth_core::config::{Backing, Corner, Edge, GamesLook, Island, StartAt, SwitcherAt, TrayDrop};
 use smooth_core::layout::Seat;
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Spring};
@@ -66,16 +66,20 @@ pub fn grows_from(st: &State, w: &What) -> Option<Island> {
 }
 /// Whether a panel that could grow out of an island opens beside the bar instead. Start can do so on its own.
 pub fn floats(st: &State, w: &What) -> bool {
-    panel_owner(w).is_some() && (st.cfg.bar.floats() || *w == What::Start && st.cfg.search.start_at != StartAt::Pill)
+    panel_owner(w).is_some() && (over_the_bar(st, w) || st.cfg.bar.floats() || *w == What::Start && st.cfg.search.start_at != StartAt::Pill)
 }
 
 /// The island that normally expands, even when the panel is set to float.
 pub fn panel_owner(w: &What) -> Option<Island> {
     match w {
-        What::Home | What::Player | What::Start | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
+        What::Home | What::Player | What::Games | What::Start | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
         What::Quick(_) => Some(Island::Status),
         _ => layout::widget_owner(w),
     }
+}
+/// The game cards open along the middle of the bar, regardless of which button opened them.
+pub fn over_the_bar(st: &State, w: &What) -> bool {
+    *w == What::Games && st.cfg.games.look != GamesLook::Icons
 }
 /// The places of the islands while that is open. The pill of an upright bar says less where it would lie down on it.
 pub fn arrange(st: &State, sh: &Shared, ctx: &mut Ctx, open: Option<&Panel>, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
@@ -97,6 +101,7 @@ pub fn arrange(st: &State, sh: &Shared, ctx: &mut Ctx, open: Option<&Panel>, gro
 pub fn place_of(st: &State, sh: &Shared, ctx: Ctx, p: &Panel, apps: Option<Rect>) -> Rect {
     let s = views::size(st, sh, ctx, &p.what);
     match &p.what {
+        w if over_the_bar(st, w) => layout::popover(st, ctx, rect(0.0, 0.0, ctx.w, ctx.h), s),
         What::Settings(_) => layout::aside(ctx, s, st.settings_at).0,
         What::Switcher if st.cfg.switcher.place == SwitcherAt::Bar => {
             let (edge, screen) = (st.cfg.bar.edge, (ctx.w, ctx.h));
@@ -1744,12 +1749,35 @@ mod tests {
         assert_eq!(plan_thumbs(&[], false, Some(t0 + delay), &a, t0, delay), ThumbPlan::Clear);
     }
     #[test]
+    fn game_cards_open_at_the_bar_even_when_launched_off_centre() {
+        let sh = Gfx::fonts().unwrap();
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
+        let panel = Panel { what: What::Games, monitor: 0, from: rect(72.0, 40.0, 32.0, 32.0) };
+        let screen = (ctx.w, ctx.h);
+        for edge in [Edge::Bottom, Edge::Top, Edge::Left, Edge::Right] {
+            st.cfg.bar.edge = edge;
+            let other = layout::popover(&st, ctx, panel.from, (200.0, 120.0));
+            for mode in [GamesLook::Wall, GamesLook::Spotlight, GamesLook::Carousel] {
+                st.cfg.games.look = mode;
+                let seat = edge.seat(screen, place_of(&st, &sh, ctx, &panel, None));
+                assert_eq!(seat.off, edge.seat(screen, other).off, "{edge:?} {mode:?}");
+                assert_eq!(seat.middle(), edge.turn(screen).0 / 2.0, "{edge:?} {mode:?}");
+            }
+        }
+    }
+    #[test]
     fn floating_panels_leave_their_islands_in_place() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
         for floating in [false, true, false] {
             st.cfg.bar.floating_panels = floating;
-            for what in [What::Start, What::Home, What::Player, What::Clips, What::Code, What::Shot, What::Update] {
+            // Only the icons come out of the pill.
+            st.cfg.games.look = GamesLook::Spotlight;
+            assert_eq!(grows_from(&st, &What::Games), None);
+            st.cfg.games.look = GamesLook::Icons;
+            for what in [What::Games, What::Start, What::Home, What::Player, What::Clips, What::Code, What::Shot, What::Update] {
                 assert_eq!(grows_from(&st, &what), (!floating).then_some(Island::Pill));
             }
             for what in [What::Quick(Quick::Main), What::Weather] {

@@ -14,7 +14,7 @@ use windows::core::*;
 use windows::Foundation::{IReference, PropertyValue, TimeSpan};
 use windows::Graphics::Effects::IGraphicsEffectSource;
 use windows::UI::Composition::*;
-use windows_numerics::{Vector2, Vector3};
+use windows_numerics::{Matrix4x4, Vector2, Vector3};
 
 pub fn ui_color(c: Color) -> windows::UI::Color {
     let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -279,6 +279,14 @@ impl Glass {
         self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)
     }
 
+    /// The games carousel draws its own cards without a shared background.
+    pub fn frameless(&self, on: bool) -> Result<()> {
+        for v in [&self.backdrop, &self.tint, &self.shadow] {
+            v.SetIsVisible(!on)?;
+        }
+        self.rim.SetIsVisible(!on)
+    }
+
     pub fn resize_overlay(&self, w: f32, h: f32) -> Result<()> {
         let s = Vector2 { X: w, Y: h };
         self.rim.SetSize(s)?;
@@ -514,6 +522,16 @@ fn fade_by(ease: impl Fn(&Compositor) -> Result<CubicBezierEasingFunction>, v: &
         a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
     }
     v.StartAnimation(h!("Opacity"), &a)
+}
+
+/// Look at what is in `v` from `far` in front of the point `at`, so that what is turned gets narrower to the back.
+/// `None`: straight on.
+pub fn perspective(v: &impl Interface, at: Option<(f32, f32)>, far: f32) -> Result<()> {
+    let mut m = Matrix4x4 { M11: 1.0, M22: 1.0, M33: 1.0, M44: 1.0, ..Default::default() };
+    if let Some((x, y)) = at {
+        (m.M31, m.M32, m.M34) = (-x / far, -y / far, -1.0 / far);
+    }
+    v.cast::<Visual>()?.SetTransformMatrix(m)
 }
 
 /// Both sides of a visual's size, each animated on its own: other movements touch only one of them.
