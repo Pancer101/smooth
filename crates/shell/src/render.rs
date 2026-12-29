@@ -965,7 +965,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             project: "t3code".into(),
             detail: String::new(),
             run: String::new(),
-            phase: Phase::Working,
+            phase: Phase::Question,
             service: Service::OpenAi,
             provider: "OpenAI".into(),
             unread: None,

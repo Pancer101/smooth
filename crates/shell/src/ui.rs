@@ -68,6 +68,7 @@ pub mod g {
     pub const UNSTAR: char = '\u{E8D9}';
     pub const APPS: char = '\u{E71D}';
     pub const INFO: char = '\u{E946}';
+    pub const HELP: char = '\u{E897}';
     pub const LINK: char = '\u{E71B}';
     pub const SHIELD: char = '\u{EA18}';
     pub const PICTURE: char = '\u{E8B9}';
