@@ -204,7 +204,7 @@ pub enum Slide {
     Volume,
     Brightness(isize),
     App(String),
-    Seek,
+    Seek(u64),
     Tint,
     Shadows,
     Corners,
@@ -588,7 +588,7 @@ pub struct Shot {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Keys {
     pub monitor: isize,
-    /// How wide it was. It stays that way, or the keys would run away from the pointer with the next song.
+    /// Resting width, used to keep the space for the title stable across songs during hover.
     pub width: f32,
     /// Paused with them: the music stays, whatever else there is to show, so that it can go on.
     pub hold: bool,
@@ -704,6 +704,7 @@ pub struct State {
     pub wanted: RefCell<HashSet<String>>,
 
     pub track: Option<os::media::Track>,
+    pub seeking: Option<(u64, f64)>,
     /// Since when it has been silent.
     pub silent: Option<Instant>,
     pub players: Vec<os::media::Player>,
@@ -938,6 +939,7 @@ impl State {
             icons: Default::default(),
             wanted: Default::default(),
             track: None,
+            seeking: None,
             silent: None,
             players: vec![],
             cover: None,
@@ -1888,6 +1890,9 @@ pub mod tests {
             at: Instant::now(),
             can_next: true,
             can_prev: true,
+            key: 1,
+            can_like: false,
+            liked: None,
             can_seek: true,
             source: Some(0),
             sources: 1,

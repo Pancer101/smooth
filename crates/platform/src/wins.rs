@@ -60,6 +60,41 @@ pub fn class(h: HWND) -> String {
     let n = unsafe { GetClassNameW(h, &mut b) };
     String::from_utf16_lossy(&b[..n.max(0) as usize])
 }
+/// Suppress DWM on the one window whose animation Smooth is preparing.
+/// Drop the guard on cancellation as well as on a completed state change.
+pub(crate) struct TransitionGuard {
+    window: isize,
+    owner: u32,
+}
+
+impl TransitionGuard {
+    pub fn acquire(window: isize) -> Option<Self> {
+        let owner = pid(hwnd(window));
+        if owner == 0 || !Self::set(window, true) {
+            return None;
+        }
+        Some(Self { window, owner })
+    }
+
+    pub(crate) fn set(window: isize, disabled: bool) -> bool {
+        let value = BOOL::from(disabled);
+        unsafe { DwmSetWindowAttribute(hwnd(window), DWMWA_TRANSITIONS_FORCEDISABLED, &value as *const _ as _, size_of::<BOOL>() as u32).is_ok() }
+    }
+}
+
+impl Drop for TransitionGuard {
+    fn drop(&mut self) {
+        if self.owner != 0 && pid(hwnd(self.window)) == self.owner {
+            Self::set(self.window, false);
+        }
+    }
+}
+
+/// Whether the window is currently pinned always-on-top (`WS_EX_TOPMOST`).
+pub(crate) fn is_topmost(h: isize) -> bool {
+    h != 0 && unsafe { WINDOW_EX_STYLE(GetWindowLongW(hwnd(h), GWL_EXSTYLE) as u32).contains(WS_EX_TOPMOST) }
+}
+
 pub(crate) fn cloaked(h: HWND) -> bool {
     cloak(h) != 0
 }
@@ -138,7 +173,7 @@ fn on_taskbar(h: HWND, away: impl FnOnce() -> bool) -> Option<Option<Aside>> {
     }
 }
 
-fn window_aumid(h: HWND) -> Option<String> {
+pub(crate) fn window_aumid(h: HWND) -> Option<String> {
     unsafe {
         let s: IPropertyStore = SHGetPropertyStoreForWindow(h).ok()?;
         let v = s.GetValue(&PKEY_AppUserModel_ID).ok()?;
@@ -159,7 +194,7 @@ pub fn profile(h: isize, app: &str) -> Option<Profile> {
         whole.then(|| Profile { app: app.into(), name, icon: icon.unwrap_or_default().into(), command })
     }
 }
-fn process_aumid(pid: u32) -> Option<String> {
+pub(crate) fn process_aumid(pid: u32) -> Option<String> {
     unsafe {
         let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let (mut b, mut n) = ([0u16; 256], 256u32);
@@ -1046,7 +1081,10 @@ pub fn watch(post: Post<Change>) {
                 MOVED.set(Some(now));
                 Change::Moved
             }
+            EVENT_OBJECT_CREATE => return crate::media::seek_popup(h, true),
+            EVENT_OBJECT_HIDE => return crate::media::seek_popup(h, false),
             EVENT_OBJECT_SHOW => {
+                crate::media::seek_popup(h, true);
                 match class(h).as_str() {
                     "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => {}
                     ISLAND if is_bubble(h) => return tell(Change::Bubble(id(h))),
@@ -1121,7 +1159,8 @@ pub fn watch(post: Post<Change>) {
             (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
             (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
-            (EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW),
+            (EVENT_OBJECT_CREATE, EVENT_OBJECT_CREATE),
+            (EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE),
         ] {
             SetWinEventHook(a, b, None, Some(hook), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         }

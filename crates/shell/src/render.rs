@@ -116,7 +116,7 @@ pub fn run(args: &[String]) -> Result<()> {
             }
         }
         let open = val("open").and_then(|name| pick(&mut st, name)).and_then(|v| v.into_iter().next()).filter(|w| !matches!(w, What::Island(_)));
-        // The pill is as wide as before somebody pointed at it.
+        // Measure the resting width before expanding the music controls.
         if let Some(k) = st.keys.take() {
             let ctx = Ctx { apps: 0, monitor: k.monitor, w: 1920.0, h: 1080.0 };
             st.keys = Some(Keys { width: views::bar::pill_width(&st, &gfx.shared, ctx), ..k });
@@ -267,9 +267,18 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.pill.at_rest = AtRest::Nothing;
             return Some(vec![]);
         }
+        "home-music" | "home-music-unsaved" => {
+            let t = st.track.as_mut()?;
+            t.app = "A025C540.Yandex.Music_vfvw9svesycw6!App".into();
+            t.can_like = true;
+            t.liked = Some(name == "home-music");
+            t.can_prev = false;
+            st.sound.sessions.push(os::audio::Session { app: t.app.clone(), exe: r"C:\Store\Y.Music.exe".into(), volume: 0.62, muted: false, playing: true });
+            What::Player
+        }
         "home" | "player" => {
             st.apps.iter_mut().find(|a| a.id == "MSEdge")?.target = r"C:\Apps\msedge.exe".into();
-            st.sound.sessions.push(os::audio::Session { exe: r"C:\Apps\msedge.exe".into(), volume: 0.65, muted: false, playing: true });
+            st.sound.sessions.push(os::audio::Session { app: String::new(), exe: r"C:\Apps\msedge.exe".into(), volume: 0.65, muted: false, playing: true });
             if name == "player" {
                 What::Player
             } else {
@@ -666,7 +675,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     "code" => {}
                     "music-line" => st.cfg.pill.progress = true,
                     "music-lyrics" => sing(st),
-                    "music-keys" => st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false }),
+                    "music-keys" | "music-radio" => {
+                        if mode == "music-radio" {
+                            st.track.as_mut()?.can_prev = false;
+                        }
+                        st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false });
+                    }
                     "music-long" => {
                         st.track.as_mut()?.title = "Northern Lights over the Old Harbour".into();
                         st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false });
@@ -1174,12 +1188,15 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         at: Instant::now(),
         can_next: true,
         can_prev: true,
+        key: 1,
+        can_like: false,
+        liked: None,
         can_seek: true,
         source: Some(1),
         sources: 3,
     });
     let dev = |id: &str, name: &str, h| os::audio::Device { id: id.into(), name: name.into(), headphones: h };
-    let ses = |exe: &str, volume, muted| os::audio::Session { exe: exe.into(), volume, muted, playing: true };
+    let ses = |exe: &str, volume, muted| os::audio::Session { app: String::new(), exe: exe.into(), volume, muted, playing: true };
     st.sound = os::audio::Sound {
         volume: 0.62,
         muted: false,

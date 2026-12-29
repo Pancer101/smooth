@@ -315,14 +315,20 @@ pub fn media_app(source: &str, apps: &[(&str, &str)]) -> Option<usize> {
 
 /// Which program in the mixer is the one that plays? `apps` are (id, program), `place` the folder of its package. When more
 /// than one could be meant it is none, rather than turning down the wrong one.
-pub fn media_audio<'a>(source: &str, mixer: impl Iterator<Item = &'a str>, apps: impl Iterator<Item = (&'a str, &'a str)> + Clone, place: &str) -> Option<&'a str> {
+pub fn media_audio<'a>(source: &str, mixer: impl Iterator<Item = (&'a str, &'a str)> + Clone, apps: impl Iterator<Item = (&'a str, &'a str)> + Clone, place: &str) -> Option<&'a str> {
     if source.is_empty() {
         return None;
     }
     let same = |s: &str| source.eq_ignore_ascii_case(s);
     let file = source.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("exe"));
     let inside = |exe: &str| !place.is_empty() && exe.split_at_checked(place.len()).is_some_and(|(dir, rest)| dir.eq_ignore_ascii_case(place) && rest.starts_with('\\'));
+    // A Store player's audio process can have its own app id even when the window belongs to ApplicationFrameHost.
+    let mut exact = mixer.clone().filter(|(id, exe)| same(id) && !exe.is_empty());
+    if let Some((_, exe)) = exact.next() {
+        return exact.next().is_none().then_some(exe);
+    }
     let mut all = mixer
+        .map(|(_, exe)| exe)
         .filter(|exe| !exe.is_empty())
         .filter(|exe| same(exe) || file && exe.rsplit('\\').next().is_some_and(same) || apps.clone().any(|(id, program)| same(id) && exe.eq_ignore_ascii_case(program)) || inside(exe));
     let first = all.next()?;
@@ -744,11 +750,14 @@ mod tests {
         let (player, other) = (r"C:\Apps\Player.exe", r"D:\Tools\Player.exe");
         let mixer = ["", player, other, r"C:\Apps2\Game.exe"];
         let apps = [("Music.App", player), ("Browser", other)];
-        let find = |source, place| media_audio(source, mixer.into_iter(), apps.into_iter(), place);
+        let find = |source, place| media_audio(source, mixer.into_iter().map(|exe| ("", exe)), apps.into_iter(), place);
         assert_eq!((find("music.app", ""), find(other, "")), (Some(player), Some(other)));
         assert_eq!(find("Store!Music", r"C:\Apps"), Some(player));
         assert_eq!((find("player.exe", ""), find("", ""), find("Unknown", "")), (None, None, None));
-        assert_eq!(media_audio("PLAYER.EXE", ["", player].into_iter(), apps.into_iter(), ""), Some(player));
+        assert_eq!(media_audio("PLAYER.EXE", [("", ""), ("", player)].into_iter(), apps.into_iter(), ""), Some(player));
+        let store = |id| media_audio("Store!Music", [("Store!Music", player), (id, other)].into_iter(), apps.into_iter(), "");
+        assert_eq!(store("Other"), Some(player));
+        assert_eq!(store("store!music"), None);
     }
     #[test]
     fn the_window_with_the_song_in_its_title() {
