@@ -162,6 +162,7 @@ Allow location access for desktop apps = Consenti l'accesso alla posizione per l
 Looking for networks… = Ricerca reti…
 Devices = Dispositivi
 Device batteries = Batterie dei dispositivi
+Show battery percentages = Mostra la percentuale di carica
 No battery levels available. = Nessun livello di carica disponibile.
 Bluetooth is off = Il Bluetooth è disattivato
 No paired devices = Nessun dispositivo associato

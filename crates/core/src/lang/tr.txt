@@ -165,6 +165,7 @@ Allow location access for desktop apps = Masaüstü uygulamalarına konum izni v
 Looking for networks… = Ağlar aranıyor…
 Devices = Cihazlar
 Device batteries = Cihaz pilleri
+Show battery percentages = Pil yüzdelerini göster
 No battery levels available. = Pil seviyesi bilgisi yok.
 Bluetooth is off = Bluetooth kapalı
 No paired devices = Eşleştirilmiş cihaz yok

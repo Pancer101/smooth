@@ -162,6 +162,7 @@ Allow location access for desktop apps = Разрешите классическ
 Looking for networks… = Поиск сетей…
 Devices = Устройства
 Device batteries = Заряд устройств
+Show battery percentages = Показывать заряд в процентах
 No battery levels available. = Нет данных о заряде устройств.
 Bluetooth is off = Bluetooth выключен
 No paired devices = Нет сопряжённых устройств

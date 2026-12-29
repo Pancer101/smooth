@@ -247,6 +247,8 @@ pub struct Bar {
     pub middle_click_closes: bool,
     pub labels: bool,
     pub disk: DiskShows,
+    /// Show percentages beside the device icons on the bar.
+    pub battery_percentages: bool,
     /// Also watch standalone Claude, Codex, Gemini and Copilot sessions outside T3 Code.
     pub standalone_agents: bool,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
@@ -447,6 +449,7 @@ impl Default for Bar {
             middle_click_closes: false,
             labels: true,
             disk: DiskShows::Free,
+            battery_percentages: false,
             standalone_agents: true,
             pins: None,
             hidden_apps: vec![],
@@ -675,6 +678,8 @@ mod tests {
         c.bar.floating_panels = true;
         assert!(!c.bar.order.contains(&Island::Batteries));
         c.bar.order.push(Island::Batteries);
+        assert!(!c.bar.battery_percentages);
+        c.bar.battery_percentages = true;
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
         // What was written before there was a choice.

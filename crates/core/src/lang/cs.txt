@@ -163,6 +163,7 @@ Allow location access for desktop apps = Povolte desktopovým aplikacím příst
 Looking for networks… = Hledání sítí…
 Devices = Zařízení
 Device batteries = Baterie zařízení
+Show battery percentages = Zobrazovat stav baterií v procentech
 No battery levels available. = Nejsou dostupné žádné údaje o bateriích.
 Bluetooth is off = Bluetooth je vypnutý
 No paired devices = Žádná spárovaná zařízení

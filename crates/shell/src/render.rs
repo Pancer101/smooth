@@ -122,7 +122,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             return Some(vec![]);
         }
         "bar" => return Some(vec![]),
-        "bar-batteries" | "island-batteries" | "widget-batteries" | "batteries-empty" | "batteries-many" => {
+        "bar-batteries" | "island-batteries" | "island-batteries-percent" | "widget-batteries" | "batteries-empty" | "batteries-many" => {
             use smooth_core::batteries::Battery;
             use smooth_core::bluetooth::DeviceKind::*;
             st.batteries = [("MCHOSE A7 V2 Ultra+", Mouse, 68, false), ("MX Keys Mini", Keyboard, 19, false), ("MCHOSE X9", Headphones, 85, true), ("DualSense", Gamepad, 45, false)]
@@ -132,10 +132,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             if name == "batteries-empty" {
                 st.batteries.clear();
             }
-            if matches!(name, "bar-batteries" | "island-batteries") {
+            st.cfg.bar.battery_percentages = name == "island-batteries-percent";
+            if matches!(name, "bar-batteries" | "island-batteries" | "island-batteries-percent") {
                 st.batteries.pop();
             }
-            if name == "island-batteries" {
+            if matches!(name, "island-batteries" | "island-batteries-percent") {
                 return Some(vec![What::Island(Island::Batteries)]);
             }
             if matches!(name, "bar-batteries" | "batteries-many") {

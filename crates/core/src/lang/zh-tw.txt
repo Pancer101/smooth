@@ -165,6 +165,7 @@ Allow location access for desktop apps = 請允許傳統型應用程式存取位
 Looking for networks… = 正在尋找網路…
 Devices = 裝置
 Device batteries = 裝置電量
+Show battery percentages = 顯示電量百分比
 No battery levels available. = 目前沒有裝置電量資訊。
 Bluetooth is off = 藍牙已關閉
 No paired devices = 沒有已配對的裝置

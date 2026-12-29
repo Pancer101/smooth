@@ -163,6 +163,7 @@ Allow location access for desktop apps = Engedélyezd a helyhozzáférést az as
 Looking for networks… = Hálózatok keresése…
 Devices = Eszközök
 Device batteries = Eszközök töltöttsége
+Show battery percentages = Töltöttség megjelenítése százalékban
 No battery levels available. = Nincs elérhető töltöttségi adat.
 Bluetooth is off = A Bluetooth ki van kapcsolva
 No paired devices = Nincsenek párosított eszközök

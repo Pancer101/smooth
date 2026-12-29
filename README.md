@@ -116,8 +116,10 @@ Turn on *Settings → Bar → Islands → Show desktop* for a button in the corn
 Click it to show the desktop and click again to bring your windows back. Drag it along the bar to move it.
 
 Turn on *Settings → Bar → Islands → Device batteries* to see the charge of connected peripherals.
-Click the island for names, percentages and a refresh button. Select a mouse to open
-*Bluetooth & devices → Mouse* in Windows Settings. Select a gamepad to open *Game Controllers*
+By default the island shows an icon and a charge ring for each device. To add numbers, turn on
+*Show battery percentages* just below *Device batteries*. Hover or click the island to see
+percentages even when the switch is off. Click a mouse or keyboard in the list to open its page
+under *Bluetooth & devices* in Windows Settings. Select a gamepad to open *Game Controllers*
 (`joy.cpl`). Headphones and speakers open their sound output settings.
 Other devices open their Windows properties or the corresponding settings page if Windows
 supplies no device ID. With more than three devices the bar shows the three lowest levels.

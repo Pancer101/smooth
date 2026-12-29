@@ -164,6 +164,7 @@ Allow location access for desktop apps = 데스크톱 앱의 위치 액세스를
 Looking for networks… = 네트워크 검색 중…
 Devices = 장치
 Device batteries = 장치 배터리
+Show battery percentages = 배터리 잔량을 백분율로 표시
 No battery levels available. = 배터리 잔량 정보가 없습니다.
 Bluetooth is off = Bluetooth가 꺼져 있습니다
 No paired devices = 페어링된 장치 없음

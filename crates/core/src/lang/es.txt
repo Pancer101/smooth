@@ -165,6 +165,7 @@ Allow location access for desktop apps = Permitir que las aplicaciones de escrit
 Looking for networks… = Buscando redes…
 Devices = Dispositivos
 Device batteries = Baterías de dispositivos
+Show battery percentages = Mostrar el porcentaje de batería
 No battery levels available. = No hay datos de batería disponibles.
 Bluetooth is off = El Bluetooth está desactivado
 No paired devices = No hay dispositivos emparejados

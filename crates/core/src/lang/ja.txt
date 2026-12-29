@@ -165,6 +165,7 @@ Allow location access for desktop apps = デスクトップアプリに位置情
 Looking for networks… = ネットワークを探しています…
 Devices = デバイス
 Device batteries = デバイスのバッテリー
+Show battery percentages = バッテリー残量をパーセントで表示
 No battery levels available. = バッテリー残量を取得できません。
 Bluetooth is off = Bluetoothはオフです
 No paired devices = ペアリング済みのデバイスはありません

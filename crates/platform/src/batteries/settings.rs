@@ -11,8 +11,8 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 pub fn open_settings(kind: DeviceKind, container: u128) {
     std::thread::spawn(move || unsafe {
         if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() {
-            // Mouse settings and Game Controllers (joy.cpl) apply to the whole category.
-            if matches!(kind, DeviceKind::Mouse | DeviceKind::Gamepad) || container == 0 || !open_device(kind, GUID::from_u128(container)) {
+            // Mouse, keyboard and game controller settings apply to the whole category.
+            if matches!(kind, DeviceKind::Mouse | DeviceKind::Keyboard | DeviceKind::Gamepad) || container == 0 || !open_device(kind, GUID::from_u128(container)) {
                 open_category(kind);
             }
             CoUninitialize();
@@ -63,7 +63,7 @@ fn properties(container: GUID) -> Result<()> {
 fn open_category(kind: DeviceKind) {
     let target = match kind {
         DeviceKind::Mouse => "ms-settings:mousetouchpad",
-        DeviceKind::Keyboard => "ms-settings:typing",
+        DeviceKind::Keyboard => "ms-settings:devices-keyboard",
         DeviceKind::Headphones | DeviceKind::Speaker => "ms-settings:sound-devices",
         DeviceKind::Gamepad => {
             if let Ok(root) = std::env::var("SystemRoot") {

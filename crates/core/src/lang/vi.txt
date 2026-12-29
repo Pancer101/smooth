@@ -166,6 +166,7 @@ Allow location access for desktop apps = Cho phép ứng dụng máy tính truy 
 Looking for networks… = Đang tìm kiếm mạng…
 Devices = Thiết bị
 Device batteries = Pin thiết bị
+Show battery percentages = Hiển thị phần trăm pin
 No battery levels available. = Không có thông tin về mức pin.
 Bluetooth is off = Bluetooth đã tắt
 No paired devices = Chưa ghép nối thiết bị nào

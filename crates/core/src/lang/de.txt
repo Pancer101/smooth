@@ -163,6 +163,7 @@ Allow location access for desktop apps = Standortzugriff für Desktop-Apps erlau
 Looking for networks… = Suche nach Netzwerken…
 Devices = Geräte
 Device batteries = Geräteakkus
+Show battery percentages = Akkustand in Prozent anzeigen
 No battery levels available. = Keine Akkustände verfügbar.
 Bluetooth is off = Bluetooth ist aus
 No paired devices = Keine gekoppelten Geräte

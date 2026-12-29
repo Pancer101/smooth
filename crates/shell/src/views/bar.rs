@@ -378,7 +378,7 @@ pub(super) fn battery_color(c: &Palette, b: &Battery) -> Color {
     }
 }
 
-fn batteries(f: &mut Flow, all: &[Battery]) {
+fn batteries(f: &mut Flow, all: &[Battery], percentages: bool) {
     let c = f.c;
     if all.is_empty() {
         f.gap(10.0);
@@ -398,7 +398,7 @@ fn batteries(f: &mut Flow, all: &[Battery]) {
             ui.p.ring(r.cx(), r.cy(), 12.0, 2.0, b.percent as f32 / 100.0, battery_color(&c, b), c.track);
             ui.p.icon(device_glyph(b.kind), r, 13.0, c.text);
         });
-        if extra == 0 {
+        if percentages {
             f.gap(4.0);
             let like = smooth_core::i18n::percent(100);
             f.sized(&b.level(), &like, 12.5, 600, if b.charging || b.percent <= 20 { battery_color(&c, b) } else { c.text });
@@ -418,7 +418,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Pill => return pill(f, st, ctx.monitor),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
-        Island::Batteries => return batteries(f, &st.batteries),
+        Island::Batteries => return batteries(f, &st.batteries, st.cfg.bar.battery_percentages),
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         Island::Status => {
             f.gap(6.0);
