@@ -191,6 +191,8 @@ const HABITS: &str = "habits.json";
 /// Where the agents of a program come from.
 #[derive(Default)]
 struct AgentsOf {
+    /// Only while the standalone sessions are enabled and the screen is on.
+    monitor: Option<os::agents::Monitor>,
     /// When these were last written.
     at: Vec<Option<(u64, SystemTime)>>,
     /// The files that tell about the sessions of GitHub Copilot.
@@ -1380,6 +1382,12 @@ impl App {
             Ev::Visible(on) => {
                 self.screen_time();
                 self.visible = on;
+                let outside = &mut self.agents[Maker::Standalone as usize];
+                if on {
+                    outside.looked = None;
+                } else {
+                    outside.monitor = None;
+                }
                 self.look_at_keyboard();
                 if !on {
                     self.stop_close();
@@ -3792,7 +3800,7 @@ impl App {
         const AGAIN: Duration = Duration::from_secs(15);
         let of = &mut self.agents[by as usize];
         if !self.st.cfg.follows(by) {
-            if of.looked.is_some() || of.known {
+            if of.looked.is_some() || of.known || of.monitor.is_some() {
                 *of = Default::default();
                 self.agents(by, None);
             }
@@ -3807,7 +3815,13 @@ impl App {
         let interval = if by == Maker::Standalone { Duration::from_secs(3) } else { AGAIN };
         if at != of.at || of.looked.is_none_or(|t| by != Maker::T3 && t.elapsed() >= interval) {
             (of.at, of.looked) = (at, Some(Instant::now()));
-            jobs::agents(&self.link, by, self.st.cfg.alerts.copilot == Agents::Off);
+            let copilot = self.st.cfg.alerts.copilot == Agents::Off;
+            if by == Maker::Standalone && self.visible {
+                let monitor = of.monitor.get_or_insert_with(|| os::agents::Monitor::start(self.link.post(|rows| Msg::Agents(Maker::Standalone, Some(rows), vec![]))));
+                monitor.refresh(copilot);
+            } else {
+                jobs::agents(&self.link, by, copilot);
+            }
         }
     }
     /// Agents have moved on. What matters most is told, unless the user is looking at it anyway.

@@ -39,10 +39,13 @@ impl Log {
     }
 }
 
+pub(super) fn root() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"Packages\OpenAI.Codex_2p2nqsd0c76g0\LocalCache\Local\Codex\Logs"))
+}
+
 pub(super) fn pending(cutoff: i64, now: i64) -> HashMap<String, (i64, Phase)> {
     static LOGS: LazyLock<Mutex<HashMap<PathBuf, Log>>> = LazyLock::new(Default::default);
-    let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else { return HashMap::new() };
-    let root = local.join(r"Packages\OpenAI.Codex_2p2nqsd0c76g0\LocalCache\Local\Codex\Logs");
+    let Some(root) = root() else { return HashMap::new() };
     let mut logs = LOGS.lock().unwrap_or_else(|e| e.into_inner());
     read(&root, &mut logs, cutoff, now)
 }
