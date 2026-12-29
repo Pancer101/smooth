@@ -7,7 +7,7 @@ use smooth_core::island::Metrics;
 use smooth_core::rect;
 
 pub fn metrics(st: &State, bar_top: bool) -> Metrics {
-    let strip = if bar_top { crate::layout::STRIP } else { 0.0 };
+    let strip = if bar_top { crate::layout::strip(st) } else { 0.0 };
     Metrics::new(st.cfg.alerts.island_size, st.cfg.bar.edge, strip)
 }
 
@@ -80,13 +80,9 @@ pub fn draw(ui: &mut Ui, seq: u64) {
     let a = ui.p.area();
     let m = metrics(st, false);
 
-    let act = match &ni.toast.to {
-        To::Sender if n.id == 0 => Act::IslandDismiss(seq),
-        To::Sender => Act::NoteOpen(n.id),
-        To::Thread(id) => Act::Agent(id.clone()),
-        To::Update => Act::Open(What::Update),
-    };
-    let label = format!("{}: {}. {}", n.app, n.title, n.body);
+    let (label, action) = super::note::whole(&ni.toast);
+    // Several tray messages can be visible at once, all with the Windows id zero.
+    let act = if matches!(action, Act::NoteOpen(0)) { Act::IslandOpen(seq) } else { action };
     let s = ui.spot(a, &label, a.h / 2.0, act);
     s.alt = Act::IslandDismiss(seq);
     s.detail = tr("Notifications").into();
