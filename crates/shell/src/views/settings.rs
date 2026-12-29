@@ -19,6 +19,7 @@ pub const H: f32 = 620.0;
 const NAV: f32 = 216.0;
 const ROW_PAD: f32 = 16.0;
 const ROW_RADIUS: f32 = 14.0;
+const ROW_HEIGHT: f32 = 50.0;
 
 pub(super) fn ai_details() -> [(Detail, &'static str); 4] {
     [(Detail::Rings, tr("Only rings")), (Detail::Numbers, tr("Numbers")), (Detail::Icons, tr("Icons + numbers")), (Detail::Names, tr("Names too"))]
@@ -205,7 +206,7 @@ impl List<'_, '_, '_> {
         let sub_h = if sub.is_empty() { 0. } else { self.ui.p.shared().measure(sub, 12.5, 400, Some(width)).1.ceil().max(18.) };
         let wrap = !matches!(self.level, Row::Single) && self.ui.p.measure(title, 13.5, 400) > width;
         let extra = if wrap { (self.ui.p.shared().measure(title, 13.5, 400, Some(width)).1.ceil() - 18.0).max(0.0) } else { 0.0 };
-        let height = extra + if sub.is_empty() { 50.0 } else { 44.0 + sub_h };
+        let height = extra + if sub.is_empty() { ROW_HEIGHT } else { 44.0 + sub_h };
         let slot = self.a.cut_top(height);
         if self.dry {
             return;
@@ -510,9 +511,17 @@ fn rows(l: &mut List, p: Page) {
             }
         }
         Page::Games => {
-            let look = cfg.games.look;
             looks(l);
-            if look != GamesLook::Icons {
+            let (look, visibility) = st.settings_groups.game_cards(cfg.games.look);
+            if visibility > 0.0 {
+                let from = l.ui.out.spots.len();
+                if visibility < 1.0 {
+                    if !l.dry {
+                        l.ui.p.clip_faded(l.a, visibility);
+                    }
+                    // Slide the one-line heading out together with the folding controls.
+                    l.a.cut_top(-((1.0 - visibility) * ROW_HEIGHT).round());
+                }
                 l.group(
                     SettingsGroup::GameCards,
                     |l| l.row(tr("Game panel"), "", 0.0, |_, _| {}),
@@ -529,6 +538,10 @@ fn rows(l: &mut List, p: Page) {
                         }
                     },
                 );
+                if visibility < 1.0 && !l.dry {
+                    l.ui.p.unclip();
+                    l.ui.out.spots.truncate(from);
+                }
             }
             l.pick(tr("Order"), tr("Favourites always come first"), picks!(cfg.games.by_name, games.by_name; tr("Recent") => false, tr("By name") => true));
             l.button(tr("See how it looks"), "", tr("Open"), Act::Open(What::Games));
@@ -960,13 +973,19 @@ fn settings_groups_have_separate_controls_and_measure_as_drawn() {
         .unwrap();
         spots
     };
-    st.cfg.bar.order.push(Island::Batteries);
+    st.cfg.bar.order.retain(|i| *i != Island::Batteries);
     let percentages = tr("Show battery percentages");
     let closed = layout(&st, Page::Bar);
     assert!(!closed.iter().any(|s| s.label == percentages));
     let start = std::time::Instant::now();
     let motion = smooth_motion::Motion::default();
-    st.settings_groups.toggle(SettingsGroup::Batteries, start, motion);
+    let switch = closed.iter().find(|s| s.label == island_name(Island::Batteries) && matches!(s.role, Role::Toggle(false))).unwrap();
+    let Act::Set(enable) = &switch.act else { panic!() };
+    let was = st.cfg.clone();
+    enable(&mut st.cfg);
+    st.settings_groups.changed(Page::Bar, &was, &st.cfg, start, motion);
+    assert!(st.settings_groups.open(SettingsGroup::Batteries));
+    assert_eq!(st.settings_groups.progress(SettingsGroup::Batteries), 0.0);
     let below = |spots: &[Spot]| spots.iter().find(|s| s.label == island_name(Island::Ai)).unwrap().r.y;
     let advance = |st: &mut State, ms| st.settings_groups.advance(start + std::time::Duration::from_millis(ms), &st.cfg, motion);
     assert!(advance(&mut st, 85));
@@ -1015,6 +1034,7 @@ fn settings_groups_have_separate_controls_and_measure_as_drawn() {
     ] {
         let has_child = |s: &Spot| s.label == tr(title) || s.detail.starts_with(tr(title));
         let closed = layout(&st, page);
+        assert!(page.settings_groups().contains(&group));
         assert!(closed.iter().any(|s| matches!(s.act, Act::ToggleSettingsGroup(g) if g == group)), "{group:?}");
         assert!(!closed.iter().any(has_child), "{group:?}");
         st.settings_groups.toggle(group, start, instant);
@@ -1069,12 +1089,31 @@ fn settings_groups_have_separate_controls_and_measure_as_drawn() {
     }
     assert!(!ai.iter().any(|s| s.detail == tr("How much to show")));
 
-    assert!(layout(&st, Page::Games).iter().any(|s| s.detail == tr("Order")));
+    let order_y = |spots: &[Spot]| spots.iter().find(|s| s.detail == tr("Order")).unwrap().r.y;
+    let folded = order_y(&layout(&st, Page::Games));
     st.settings_groups.toggle(GameCards, start, instant);
+    let expanded = order_y(&layout(&st, Page::Games));
+    let cards = st.cfg.clone();
     st.cfg.games.look = GamesLook::Icons;
+    st.settings_groups.changed(Page::Games, &cards, &st.cfg, start, motion);
+    assert!(advance(&mut st, 0));
+    assert_eq!(order_y(&layout(&st, Page::Games)), expanded);
+    assert!(advance(&mut st, 55));
+    let folding = layout(&st, Page::Games);
+    assert!(!folding.iter().any(|s| s.detail == tr("Size of the cards")));
+    assert!(!advance(&mut st, 500));
     let icons = layout(&st, Page::Games);
-    assert!(icons.iter().any(|s| s.detail == tr("Order")));
+    assert!(order_y(&icons) < folded && folded < expanded);
+    assert!(order_y(&icons) < order_y(&folding) && order_y(&folding) < expanded);
     assert!(!icons.iter().any(|s| matches!(s.act, Act::ToggleSettingsGroup(GameCards)) || s.label == tr("Picture behind the cards") || s.detail == tr("Size of the cards")));
+    let icons_cfg = st.cfg.clone();
+    st.cfg.games.look = cards.games.look;
+    st.settings_groups.changed(Page::Games, &icons_cfg, &st.cfg, start, motion);
+    assert!(advance(&mut st, 55));
+    let opening = order_y(&layout(&st, Page::Games));
+    assert!(order_y(&icons) < opening && opening < expanded);
+    assert!(!advance(&mut st, 500));
+    assert_eq!(order_y(&layout(&st, Page::Games)), expanded);
 
     st.settings_groups.toggle(Windows, start, instant);
     for mode in [WindowMotion::System, WindowMotion::Fade] {

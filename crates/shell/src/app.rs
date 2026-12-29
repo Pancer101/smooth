@@ -2744,6 +2744,9 @@ impl App {
         if was.bar.pins != now.bar.pins || was.bar.start_pins != now.bar.start_pins {
             crate::search::pins_changed(&mut self.st);
         }
+        if let Some(&What::Settings(page)) = self.panel() {
+            self.st.settings_groups.changed(page, &was, &now, Instant::now(), self.motion);
+        }
         self.advance_settings_groups();
         if (was.bar.order != now.bar.order || was.bar.disk != now.bar.disk) && now.bar.order.contains(&Island::Disk) {
             self.later(Tick::Stats, 0);

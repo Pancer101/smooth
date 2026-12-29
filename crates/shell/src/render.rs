@@ -71,15 +71,6 @@ pub fn run(args: &[String]) -> Result<()> {
         let mut scroll = 0.0;
         if let [What::Settings(page)] = list.as_slice() {
             use SettingsGroup::*;
-            let groups: &[SettingsGroup] = match page {
-                Page::Look => &[Windows],
-                Page::Bar => &[Screens, AutoHide, Disk, Batteries, BarAi],
-                Page::Games => &[GameCards],
-                Page::Alerts => &[NotificationIsland],
-                Page::Ai => &[AiIsland],
-                Page::Privacy => &[Clipboard],
-                _ => &[],
-            };
             let (default_scroll, example) = match name {
                 "settings-motion" => (210.0, Some(Windows)),
                 "settings-islands" => (605.0, Some(Batteries)),
@@ -90,7 +81,7 @@ pub fn run(args: &[String]) -> Result<()> {
             // Render the featured card, or all groups with expanded. Sample either direction with elapsed=<ms> [collapse].
             let elapsed = val("elapsed").and_then(|ms| ms.parse::<u32>().ok()).unwrap_or(1000);
             let start = Instant::now();
-            for &group in groups {
+            for &group in page.settings_groups() {
                 if group.available(&st.cfg) && (has("expanded") || Some(group) == example) {
                     if has("collapse") {
                         st.settings_groups.toggle(group, start, smooth_motion::Motion { reduced: true, ..Default::default() });
