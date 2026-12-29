@@ -72,13 +72,11 @@ pub fn run(args: &[String]) -> Result<()> {
         if let [What::Settings(page)] = list.as_slice() {
             use SettingsGroup::*;
             let groups: &[SettingsGroup] = match page {
-                Page::Look => &[Background, Windows],
+                Page::Look => &[Windows],
                 Page::Bar => &[Screens, AutoHide, Disk, Batteries, BarAi],
-                Page::Home => &[Focus],
-                Page::Games => &[GamePanel],
-                Page::Alerts => &[Pill, NotificationIsland],
-                Page::Ai => &[AiSource, AiIsland],
-                Page::Feeds => &[Weather],
+                Page::Games => &[GameCards],
+                Page::Alerts => &[NotificationIsland],
+                Page::Ai => &[AiIsland],
                 Page::Privacy => &[Clipboard],
                 _ => &[],
             };

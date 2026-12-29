@@ -439,38 +439,30 @@ pub enum StartImport {
 /// Stable identities for independent disclosures, regardless of language or row order.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum SettingsGroup {
-    Background,
     Windows,
     Screens,
     AutoHide,
     Disk,
     Batteries,
-    GamePanel,
-    Focus,
-    Pill,
+    GameCards,
     NotificationIsland,
     BarAi,
-    AiSource,
     AiIsland,
-    Weather,
     Clipboard,
 }
 
 impl SettingsGroup {
     pub fn available(self, cfg: &Config) -> bool {
-        use smooth_core::config::{Glass, Hide, WindowMotion};
+        use smooth_core::config::{GamesLook, Hide, WindowMotion};
         match self {
-            Self::Background => cfg.look.glass != Glass::Solid,
-            Self::Windows => cfg.look.windows != WindowMotion::System,
+            Self::Windows => matches!(cfg.look.windows, WindowMotion::Scale | WindowMotion::Sweep | WindowMotion::Peel),
             Self::Screens => cfg.bar.all_screens,
             Self::AutoHide => cfg.bar.hide == Hide::Never,
             Self::Disk => cfg.bar.order.contains(&Island::Disk),
             Self::Batteries => cfg.bar.order.contains(&Island::Batteries),
-            Self::Focus => cfg.home.timer,
-            Self::Pill => cfg.alerts.in_pill,
+            Self::GameCards => cfg.games.look != GamesLook::Icons,
             Self::NotificationIsland => cfg.alerts.island,
             Self::BarAi | Self::AiIsland => cfg.bar.order.contains(&Island::Ai),
-            Self::GamePanel | Self::AiSource | Self::Weather => true,
             Self::Clipboard => cfg.feeds.clipboard,
         }
     }

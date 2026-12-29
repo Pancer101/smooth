@@ -353,8 +353,6 @@ fn ai_options(l: &mut List) {
     let label = choices.iter().find(|(d, _)| *d == cfg.ai.detail).unwrap().1;
     let widest = choices.iter().map(|(_, s)| l.ui.p.measure(s, 13.0, 600)).fold(0.0, f32::max);
     l.select(tr("How much to show"), tr("A click always shows everything"), label, widest, Menu::AiDetail);
-    l.pick(tr("Numbers and rings show"), "", picks!(cfg.ai.count, ai.count; tr("What is left") => Count::Left, tr("What is used") => Count::Used));
-    l.pick(tr("Which limit"), "", picks!(cfg.ai.number, ai.number; tr("The most used") => Number::Fullest, tr("Session") => Number::Session, tr("Week") => Number::Week));
     l.toggle(tr("Outside T3 Code"), tr("Also watch standalone Claude, Codex, Gemini and Copilot sessions"), cfg.bar.standalone_agents, |c| c.bar.standalone_agents ^= true);
 }
 
@@ -383,22 +381,15 @@ fn rows(l: &mut List, p: Page) {
         Page::Look => {
             l.section(tr("Glass"));
             l.pick(tr("Theme"), "", picks!(cfg.look.theme, look.theme; tr("Dark") => Theme::Dark, tr("Light") => Theme::Light, tr("Like Windows") => Theme::Auto));
-            l.group(
-                SettingsGroup::Background,
-                |l| {
-                    l.pick(
-                        tr("Background"),
-                        tr("Live blurs what is behind; wallpaper costs less"),
-                        picks!(cfg.look.glass, look.glass; tr("Live") => Glass::Live, tr("Wallpaper") => Glass::Wallpaper, tr("Solid") => Glass::Solid),
-                    );
-                },
-                |l| {
-                    l.row(tr("Tint"), tr("How strongly the glass is coloured"), 230.0, |ui, q| {
-                        let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
-                        ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
-                    });
-                },
+            l.pick(
+                tr("Background"),
+                tr("Live blurs what is behind; wallpaper costs less"),
+                picks!(cfg.look.glass, look.glass; tr("Live") => Glass::Live, tr("Wallpaper") => Glass::Wallpaper, tr("Solid") => Glass::Solid),
             );
+            l.row(tr("Tint"), tr("How strongly the glass is coloured"), 230.0, |ui, q| {
+                let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
+                ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
+            });
             l.row(tr("Shadow"), tr("Shadow around the bar and panels"), 252.0, |ui, q| {
                 let r = rect(q.right() - 244.0, q.cy() - 15.0, 192.0, 30.0);
                 ui.slider(r, cfg.look.shadow, None, tr("Shadow"), Slide::Shadow);
@@ -521,27 +512,25 @@ fn rows(l: &mut List, p: Page) {
         Page::Games => {
             let look = cfg.games.look;
             looks(l);
-            l.group(
-                SettingsGroup::GamePanel,
-                |l| {
-                    l.row(tr("Game panel"), "", 0.0, |_, _| {});
-                },
-                |l| {
-                    if look != GamesLook::Icons {
+            if look != GamesLook::Icons {
+                l.group(
+                    SettingsGroup::GameCards,
+                    |l| l.row(tr("Game panel"), "", 0.0, |_, _| {}),
+                    |l| {
                         l.pick(
                             tr("Size of the cards"),
                             "",
                             picks!(cfg.games.cards, games.cards; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger),
                         );
                         l.toggle(tr("Name the shop"), "", cfg.games.shops, |c| c.games.shops ^= true);
-                    }
-                    if matches!(look, GamesLook::Spotlight | GamesLook::Carousel) {
-                        l.toggle(tr("Picture behind the cards"), tr("From the game that is chosen"), cfg.games.backdrop, |c| c.games.backdrop ^= true);
-                        l.toggle(tr("Start with one click"), tr("Otherwise the first click only brings a game to the front"), cfg.games.one_click, |c| c.games.one_click ^= true);
-                    }
-                    l.pick(tr("Order"), tr("Favourites always come first"), picks!(cfg.games.by_name, games.by_name; tr("Recent") => false, tr("By name") => true));
-                },
-            );
+                        if matches!(look, GamesLook::Spotlight | GamesLook::Carousel) {
+                            l.toggle(tr("Picture behind the cards"), tr("From the game that is chosen"), cfg.games.backdrop, |c| c.games.backdrop ^= true);
+                            l.toggle(tr("Start with one click"), tr("Otherwise the first click only brings a game to the front"), cfg.games.one_click, |c| c.games.one_click ^= true);
+                        }
+                    },
+                );
+            }
+            l.pick(tr("Order"), tr("Favourites always come first"), picks!(cfg.games.by_name, games.by_name; tr("Recent") => false, tr("By name") => true));
             l.button(tr("See how it looks"), "", tr("Open"), Act::Open(What::Games));
             l.section(tr("How to open it"));
             l.toggle(tr("Games on the bar"), tr("A button beside Start opens all your games"), cfg.games.button, |c| c.games.button ^= true);
@@ -559,19 +548,14 @@ fn rows(l: &mut List, p: Page) {
         Page::Home => {
             l.section(tr("What the pill opens"));
             l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
-            l.group(
-                SettingsGroup::Focus,
-                |l| {
-                    l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
-                },
-                |l| {
-                    l.pick(tr("Length"), "", picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
-                },
-            );
+            l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
             l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
             l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
             l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
             l.toggle(tr("Calendar"), "", cfg.home.calendar, |c| c.home.calendar ^= true);
+            // Focus is also available from search and Quick settings.
+            l.section(tr("Focus"));
+            l.pick(tr("Length"), "", picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
         }
         Page::Search => {
             l.section(tr("Search"));
@@ -613,25 +597,15 @@ fn rows(l: &mut List, p: Page) {
         Page::Alerts => {
             l.section(tr("Notifications"));
             l.toggle(tr("Do not disturb"), tr("New ones wait quietly in the home panel"), cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
-            let duration = |l: &mut List| {
-                l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; tr("4 s") => 4, tr("6 s") => 6, tr("10 s") => 10, tr("20 s") => 20));
-            };
-            l.group(
-                SettingsGroup::Pill,
-                |l| {
-                    l.toggle(tr("Show in the pill"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
-                },
-                duration,
-            );
+            l.toggle(tr("Show in the pill"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
+            // The pill, notification island, login codes and screenshots share this duration.
+            l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; tr("4 s") => 4, tr("6 s") => 6, tr("10 s") => 10, tr("20 s") => 20));
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
             screenshots(l);
             l.group(
                 SettingsGroup::NotificationIsland,
                 |l| l.toggle(tr("Notification island"), tr("Animated island at the top of the screen"), cfg.alerts.island, |c| c.alerts.island ^= true),
                 |l| {
-                    if !cfg.alerts.in_pill {
-                        duration(l);
-                    }
                     l.pick(
                         tr("Island size"),
                         "",
@@ -650,10 +624,6 @@ fn rows(l: &mut List, p: Page) {
                     l.button(tr("Test notification"), "", tr("Send"), Act::TestNotification);
                 },
             );
-            // Login codes and screenshots also use this duration when both notification surfaces are off.
-            if !cfg.alerts.in_pill && !cfg.alerts.island {
-                duration(l);
-            }
             l.section("T3 Code");
             l.pick(
                 tr("Agents"),
@@ -740,24 +710,22 @@ fn rows(l: &mut List, p: Page) {
                 let gone = s.clone();
                 l.button(&name, &sub, tr("Remove"), Act::Set(Rc::new(move |c| c.ai.sources.retain(|x| *x != gone))));
             }
-            l.group(
-                SettingsGroup::AiSource,
-                |l| l.field(tr("Something else"), tr("A JSON file or an https:// address"), Field::Limits, "C:\\…\\limits.json"),
-                |l| l.button(tr("Example of such a file"), tr("Any program or script can write one"), tr("Copy"), Act::Copy(EXAMPLE.into())),
-            );
-            if !st.accounts.is_empty() {
-                l.section(tr("Accounts"));
-                for (p, seat) in st.accounts.iter().zip(seats(&cfg.ai, &st.accounts)) {
-                    let used = p.main(cfg.ai.number, utc(st)).map_or(String::new(), |w| limit(&cfg.ai, w.used));
-                    let sub = if p.maker == p.name { used } else { format!("{}, {used}", p.maker) };
-                    let to = |s: Seat| -> Change {
-                        let id = p.id.clone();
-                        Rc::new(move |c: &mut Config| {
-                            c.ai.accounts.insert(id.clone(), s);
-                        })
-                    };
-                    l.pick(&p.name, &sub, &[(tr("On the bar"), Seat::Bar), (tr("In the panel"), Seat::Panel), (tr("Hidden"), Seat::Hidden)].map(|(n, s)| (n, seat == s, to(s))));
-                }
+            l.field(tr("Something else"), tr("A JSON file or an https:// address"), Field::Limits, "C:\\…\\limits.json");
+            l.button(tr("Example of such a file"), tr("Any program or script can write one"), tr("Copy"), Act::Copy(EXAMPLE.into()));
+            // These choices also affect the account previews when the island is off.
+            l.section(tr("Accounts"));
+            l.pick(tr("Numbers and rings show"), "", picks!(cfg.ai.count, ai.count; tr("What is left") => Count::Left, tr("What is used") => Count::Used));
+            l.pick(tr("Which limit"), "", picks!(cfg.ai.number, ai.number; tr("The most used") => Number::Fullest, tr("Session") => Number::Session, tr("Week") => Number::Week));
+            for (p, seat) in st.accounts.iter().zip(seats(&cfg.ai, &st.accounts)) {
+                let used = p.main(cfg.ai.number, utc(st)).map_or(String::new(), |w| limit(&cfg.ai, w.used));
+                let sub = if p.maker == p.name { used } else { format!("{}, {used}", p.maker) };
+                let to = |s: Seat| -> Change {
+                    let id = p.id.clone();
+                    Rc::new(move |c: &mut Config| {
+                        c.ai.accounts.insert(id.clone(), s);
+                    })
+                };
+                l.pick(&p.name, &sub, &[(tr("On the bar"), Seat::Bar), (tr("In the panel"), Seat::Panel), (tr("Hidden"), Seat::Hidden)].map(|(n, s)| (n, seat == s, to(s))));
             }
             l.section(tr("On the bar"));
             let on = cfg.bar.order.contains(&Island::Ai);
@@ -773,21 +741,16 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Feeds => {
             l.section(tr("Weather"));
-            l.group(
-                SettingsGroup::Weather,
-                |l| match &cfg.weather.town {
-                    Some(t) => l.button(&t.name, &t.region, tr("Remove"), Act::Set(Rc::new(|c| c.weather.town = None))),
-                    None => l.field(tr("Town"), tr("Weather comes from Open-Meteo once you choose one"), Field::Town, tr("Search for a town")),
-                },
-                |l| {
-                    l.pick(tr("Units"), "", picks!(cfg.weather.units, weather.units; "°C" => Units::Celsius, "°F" => Units::Fahrenheit));
-                },
-            );
-            if cfg.weather.town.is_none() {
-                for t in st.towns.iter().take(6) {
-                    l.button(&t.name, &t.region, tr("Choose"), Act::Town(t.clone()));
+            match &cfg.weather.town {
+                Some(t) => l.button(&t.name, &t.region, tr("Remove"), Act::Set(Rc::new(|c| c.weather.town = None))),
+                None => {
+                    l.field(tr("Town"), tr("Weather comes from Open-Meteo once you choose one"), Field::Town, tr("Search for a town"));
+                    for t in st.towns.iter().take(6) {
+                        l.button(&t.name, &t.region, tr("Choose"), Act::Town(t.clone()));
+                    }
                 }
             }
+            l.pick(tr("Units"), "", picks!(cfg.weather.units, weather.units; "°C" => Units::Celsius, "°F" => Units::Fahrenheit));
             l.section(tr("Calendars"));
             for (i, u) in cfg.feeds.calendars.iter().enumerate() {
                 l.button(
@@ -1039,20 +1002,15 @@ fn settings_groups_have_separate_controls_and_measure_as_drawn() {
     st.cfg.feeds.clipboard = true;
     let instant = smooth_motion::Motion { reduced: true, ..motion };
     for (page, group, title) in [
-        (Page::Look, Background, "Tint"),
         (Page::Look, Windows, "Dock ripple"),
         (Page::Bar, Screens, "Open apps"),
         (Page::Bar, AutoHide, "Keep space for the bar"),
         (Page::Bar, Batteries, "Show battery percentages"),
         (Page::Bar, Disk, "On the disk island"),
-        (Page::Bar, BarAi, "Which limit"),
-        (Page::Games, GamePanel, "Picture behind the cards"),
-        (Page::Home, Focus, "Length"),
-        (Page::Alerts, Pill, "For how long"),
+        (Page::Bar, BarAi, "How much to show"),
+        (Page::Games, GameCards, "Picture behind the cards"),
         (Page::Alerts, NotificationIsland, "Test notification"),
-        (Page::Ai, AiSource, "Example of such a file"),
         (Page::Ai, AiIsland, "How much to show"),
-        (Page::Feeds, Weather, "Units"),
         (Page::Privacy, Clipboard, "Win+V"),
     ] {
         let has_child = |s: &Spot| s.label == tr(title) || s.detail.starts_with(tr(title));
@@ -1077,23 +1035,55 @@ fn settings_groups_have_separate_controls_and_measure_as_drawn() {
     assert!(mid.iter().any(|s| s.detail == tr("Island size")));
     assert!(!mid.iter().any(|s| s.detail == tr("Show island on")));
     assert!(!advance(&mut st, 500));
-    st.cfg.alerts.in_pill = false;
-    let island_only = layout(&st, Page::Alerts);
-    assert!(island_only.iter().any(|s| s.detail == tr("For how long")));
-    assert!(!island_only.iter().any(|s| matches!(s.act, Act::ToggleSettingsGroup(Pill))));
 
-    st.settings_groups.toggle(GamePanel, start, instant);
+    // These controls are shared across features and must stay usable independently.
+    for in_pill in [false, true] {
+        for island in [false, true] {
+            st.cfg.alerts.in_pill = in_pill;
+            st.cfg.alerts.island = island;
+            let rows = layout(&st, Page::Alerts);
+            assert_eq!(rows.iter().filter(|s| s.detail == tr("For how long")).count(), 4);
+        }
+    }
+
+    let town = smooth_core::feeds::Town { name: "Noginsk".into(), region: "Russia".into(), lat: 55.85, lon: 38.44 };
+    for town in [None, Some(town)] {
+        st.cfg.weather.town = town.clone();
+        st.cfg.weather.units = Units::Celsius;
+        let rows = layout(&st, Page::Feeds);
+        assert!(!rows.iter().any(|s| matches!(s.act, Act::ToggleSettingsGroup(_))));
+        let fahrenheit = rows.iter().find(|s| s.label == "°F" && s.detail == tr("Units")).unwrap();
+        let Act::Set(set) = &fahrenheit.act else { panic!() };
+        set(&mut st.cfg);
+        assert_eq!(st.cfg.weather.town, town);
+        assert_eq!(st.cfg.weather.units, Units::Fahrenheit);
+    }
+    st.cfg.home.timer = false;
+    assert!(layout(&st, Page::Home).iter().any(|s| s.detail == tr("Length")));
+    st.cfg.look.glass = Glass::Solid;
+    assert!(layout(&st, Page::Look).iter().any(|s| s.label == tr("Tint")));
+    st.cfg.bar.order.retain(|i| *i != Island::Ai);
+    let ai = layout(&st, Page::Ai);
+    for title in ["Numbers and rings show", "Which limit", "Example of such a file"] {
+        assert!(ai.iter().any(|s| s.detail.starts_with(tr(title))), "{title}");
+    }
+    assert!(!ai.iter().any(|s| s.detail == tr("How much to show")));
+
+    assert!(layout(&st, Page::Games).iter().any(|s| s.detail == tr("Order")));
+    st.settings_groups.toggle(GameCards, start, instant);
     st.cfg.games.look = GamesLook::Icons;
     let icons = layout(&st, Page::Games);
     assert!(icons.iter().any(|s| s.detail == tr("Order")));
-    assert!(!icons.iter().any(|s| s.label == tr("Picture behind the cards") || s.detail == tr("Size of the cards")));
+    assert!(!icons.iter().any(|s| matches!(s.act, Act::ToggleSettingsGroup(GameCards)) || s.label == tr("Picture behind the cards") || s.detail == tr("Size of the cards")));
 
     st.settings_groups.toggle(Windows, start, instant);
-    st.cfg.look.windows = WindowMotion::System;
-    assert!(!st.settings_groups.advance(start, &st.cfg, instant));
-    let system = layout(&st, Page::Look);
-    assert!(!system.iter().any(|s| matches!(s.act, Act::ToggleSettingsGroup(Windows)) || s.label == tr("Dock ripple")));
-    assert!(system.iter().any(|s| s.detail == tr("Window transitions")));
+    for mode in [WindowMotion::System, WindowMotion::Fade] {
+        st.cfg.look.windows = mode;
+        assert!(!st.settings_groups.advance(start, &st.cfg, instant));
+        let rows = layout(&st, Page::Look);
+        assert!(!rows.iter().any(|s| matches!(s.act, Act::ToggleSettingsGroup(Windows)) || s.label == tr("Dock ripple")));
+        assert!(rows.iter().any(|s| s.detail == tr("Window transitions")));
+    }
 }
 
 #[test]
