@@ -586,9 +586,9 @@ impl App {
                 self.set(|c| c.weather.town = Some(t));
             }
             Act::Set(f) => self.set(|c| f(c)),
-            Act::ToggleIslandOptions(island) => {
-                self.st.island_options.toggle(island, Instant::now(), self.motion);
-                self.advance_island_options();
+            Act::ToggleSettingsGroup(group) => {
+                self.st.settings_groups.toggle(group, Instant::now(), self.motion);
+                self.advance_settings_groups();
             }
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {

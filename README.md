@@ -106,11 +106,14 @@ or another language is [a small change](CONTRIBUTING.md#languages).
 
 Each of these can be handed back to Windows in the settings.
 
+In Settings, click a row's title or arrow to show its related options. The control on the right
+changes the main setting. Closing a group keeps your choices.
+
 Turn on *Settings → Bar → Floating panels* to open Start, search, quick settings and other panels above the bar without moving its icons.
 If the bar is at the top, panels open below it. Turn the switch off to let the islands expand again.
 
-To show the bar on the main monitor alone, turn off *Settings → Bar → On every screen*. With a bar on every screen, *Open apps* below it chooses
-whether each shows all open apps or only those with a window on that screen.
+To show the bar on the main monitor alone, turn off *Settings → Bar → On every screen*. With it on,
+expand *On every screen* and use *Open apps* to choose which apps each screen shows.
 
 Turn on *Settings → Bar → Islands → Show desktop* for a button in the corner that works like <kbd>Win</kbd>+<kbd>D</kbd>.
 Click it to show the desktop and click again to bring your windows back. Drag it along the bar to move it.

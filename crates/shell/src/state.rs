@@ -288,7 +288,7 @@ pub enum Act {
     Copy(String),
     Town(Town),
     Set(Change),
-    ToggleIslandOptions(Island),
+    ToggleSettingsGroup(SettingsGroup),
     Autostart(bool),
     Claude(Claude),
     /// Ask for a new version now.
@@ -436,33 +436,73 @@ pub enum StartImport {
     Failed,
 }
 
+/// Stable identities for independent disclosures, regardless of language or row order.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum SettingsGroup {
+    Background,
+    Windows,
+    Screens,
+    AutoHide,
+    Disk,
+    Batteries,
+    GamePanel,
+    Focus,
+    Pill,
+    NotificationIsland,
+    BarAi,
+    AiSource,
+    AiIsland,
+    Weather,
+    Clipboard,
+}
+
+impl SettingsGroup {
+    pub fn available(self, cfg: &Config) -> bool {
+        use smooth_core::config::{Glass, Hide, WindowMotion};
+        match self {
+            Self::Background => cfg.look.glass != Glass::Solid,
+            Self::Windows => cfg.look.windows != WindowMotion::System,
+            Self::Screens => cfg.bar.all_screens,
+            Self::AutoHide => cfg.bar.hide == Hide::Never,
+            Self::Disk => cfg.bar.order.contains(&Island::Disk),
+            Self::Batteries => cfg.bar.order.contains(&Island::Batteries),
+            Self::Focus => cfg.home.timer,
+            Self::Pill => cfg.alerts.in_pill,
+            Self::NotificationIsland => cfg.alerts.island,
+            Self::BarAi | Self::AiIsland => cfg.bar.order.contains(&Island::Ai),
+            Self::GamePanel | Self::AiSource | Self::Weather => true,
+            Self::Clipboard => cfg.feeds.clipboard,
+        }
+    }
+}
+
 /// Sample every section at the same instant for both measurement and all painted strips.
-pub struct IslandOptions {
-    slides: HashMap<Island, Animated>,
+pub struct SettingsGroups {
+    slides: HashMap<SettingsGroup, Animated>,
     frame: Instant,
 }
 
-impl IslandOptions {
-    pub fn open(&self, island: Island) -> bool {
-        self.slides.get(&island).is_some_and(|s| s.target() == 1.0)
+impl SettingsGroups {
+    pub fn open(&self, group: SettingsGroup) -> bool {
+        self.slides.get(&group).is_some_and(|s| s.target() == 1.0)
     }
 
-    pub fn progress(&self, island: Island) -> f32 {
-        self.slides.get(&island).map_or(0.0, |s| s.value(self.frame).clamp(0.0, 1.0))
+    pub fn progress(&self, group: SettingsGroup) -> f32 {
+        self.slides.get(&group).map_or(0.0, |s| s.value(self.frame).clamp(0.0, 1.0))
     }
 
-    pub fn toggle(&mut self, island: Island, now: Instant, motion: Motion) {
-        let slide = self.slides.entry(island).or_insert_with(|| Animated::new(0.0));
+    pub fn toggle(&mut self, group: SettingsGroup, now: Instant, motion: Motion) {
+        let slide = self.slides.entry(group).or_insert_with(|| Animated::new(0.0));
         slide.go(now, 1.0 - slide.target(), motion.feedback());
         self.frame = now;
     }
 
-    /// Return whether another frame is needed. A disabled island folds up too.
-    pub fn advance(&mut self, now: Instant, enabled: &[Island], motion: Motion) -> bool {
+    /// Return whether another frame is needed. A disabled parent folds up too.
+    pub fn advance(&mut self, now: Instant, cfg: &Config, motion: Motion) -> bool {
         self.frame = now;
         let mut moving = false;
-        self.slides.retain(|i, slide| {
-            if slide.target() != 0.0 && !enabled.contains(i) {
+        self.slides.retain(|group, slide| {
+            if slide.target() != 0.0 && !group.available(cfg) {
                 slide.go(now, 0.0, motion.feedback());
             }
             if motion.reduced {
@@ -478,8 +518,8 @@ impl IslandOptions {
 
 pub struct State {
     pub cfg: Config,
-    /// Open sections on the Bar page, independent of the saved settings.
-    pub island_options: IslandOptions,
+    /// Open sections in Settings, independent of the saved settings.
+    pub settings_groups: SettingsGroups,
     pub look: os::util::SystemLook,
     pub pal: Palette,
     /// Taken from the wallpaper.
@@ -607,7 +647,7 @@ impl State {
         State {
             pal: Palette::new(true, accent, cfg.look.tint),
             cfg,
-            island_options: IslandOptions { slides: HashMap::new(), frame: Instant::now() },
+            settings_groups: SettingsGroups { slides: HashMap::new(), frame: Instant::now() },
             look,
             accent,
             now,
@@ -928,29 +968,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn island_options_reverse_in_place_and_stop_when_motion_is_off() {
+    fn settings_groups_reverse_in_place_and_stop_when_motion_is_off() {
         let frame = Instant::now();
-        let mut options = IslandOptions { slides: HashMap::new(), frame };
-        let enabled = [Island::Batteries, Island::Disk];
+        let mut options = SettingsGroups { slides: HashMap::new(), frame };
+        let mut cfg = Config::default();
+        cfg.bar.order.extend([Island::Batteries, Island::Disk]);
         let motion = Motion::default();
-        options.toggle(Island::Batteries, frame, motion);
+        options.toggle(SettingsGroup::Batteries, frame, motion);
         let midway = frame + Duration::from_millis(55);
-        assert!(options.advance(midway, &enabled, motion));
-        let position = options.progress(Island::Batteries);
+        assert!(options.advance(midway, &cfg, motion));
+        let position = options.progress(SettingsGroup::Batteries);
         assert!(position > 0.0 && position < 1.0);
-        options.toggle(Island::Batteries, midway, motion);
-        assert_eq!(options.progress(Island::Batteries), position);
-        assert!(!options.open(Island::Batteries));
-        options.toggle(Island::Disk, midway, motion);
-        assert!(options.advance(midway + Duration::from_millis(80), &enabled, motion));
-        assert!(options.progress(Island::Batteries) < position);
-        assert!(options.progress(Island::Disk) > position);
+        options.toggle(SettingsGroup::Batteries, midway, motion);
+        assert_eq!(options.progress(SettingsGroup::Batteries), position);
+        assert!(!options.open(SettingsGroup::Batteries));
+        options.toggle(SettingsGroup::Disk, midway, motion);
+        assert!(options.advance(midway + Duration::from_millis(80), &cfg, motion));
+        assert!(options.progress(SettingsGroup::Batteries) < position);
+        assert!(options.progress(SettingsGroup::Disk) > position);
         let still = Motion { reduced: true, ..motion };
-        assert!(!options.advance(midway + Duration::from_millis(90), &enabled, still));
-        assert_eq!(options.progress(Island::Disk), 1.0);
-        assert_eq!(options.progress(Island::Batteries), 0.0);
-        options.toggle(Island::Disk, midway + Duration::from_millis(100), still);
-        assert_eq!(options.progress(Island::Disk), 0.0);
+        assert!(!options.advance(midway + Duration::from_millis(90), &cfg, still));
+        assert_eq!(options.progress(SettingsGroup::Disk), 1.0);
+        assert_eq!(options.progress(SettingsGroup::Batteries), 0.0);
+        options.toggle(SettingsGroup::Disk, midway + Duration::from_millis(100), still);
+        assert_eq!(options.progress(SettingsGroup::Disk), 0.0);
     }
 
     #[test]

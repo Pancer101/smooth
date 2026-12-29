@@ -486,8 +486,9 @@ impl Page {
         self.sprites(cx, shift)?;
         match self.out.body {
             Some((area, total)) => {
-                if !swap && matches!(w, What::Settings(crate::state::Page::Bar)) {
-                    if let Some(b) = self.body.as_mut().filter(|b| b.area == area && b.total != total && b.limit() > 0.0 && total > area.h) {
+                if !swap && matches!(w, What::Settings(_)) {
+                    // Rebuild edge fades only when the list starts or stops needing a scrollbar.
+                    if let Some(b) = self.body.as_mut().filter(|b| b.area == area && b.total != total && (b.limit() > 0.0) == (total > area.h)) {
                         b.resize(total, k)?;
                     }
                 }
