@@ -369,6 +369,14 @@ impl App {
                 self.st.only = key;
                 self.dirty |= topic::VIEW;
             }
+            Act::AiTab(tab) => {
+                self.st.ai_tab = tab;
+                self.dirty |= topic::VIEW;
+                let panel = What::Widget(smooth_core::config::Island::Ai);
+                if !self.is_open(&panel, at.monitor) {
+                    self.act(Act::Toggle(panel), at);
+                }
+            }
             Act::Paste(id) => self.paste(id),
             Act::StashCopy(id) => self.copy_item(id),
             Act::Words(path) => {
@@ -413,8 +421,8 @@ impl App {
                 if let Some(seq) = self.st.notif_islands.iter().find(|i| i.toast.to == target).map(|i| i.seq) {
                     self.dismiss_island_seq(seq);
                 }
-                let session = self.st.agents.iter().flatten().find(|a| a.id == id && a.by != Maker::T3);
-                let shows = self.st.app_by(Maker::OpenCode).filter(|_| session.is_some_and(|a| a.by == Maker::OpenCode));
+                let session = self.st.agents.iter().flatten().find(|a| a.id == id && matches!(a.by(), Maker::OpenCode | Maker::Copilot));
+                let shows = self.st.app_by(Maker::OpenCode).filter(|_| session.is_some_and(|a| a.by() == Maker::OpenCode));
                 if let Some(app) = shows {
                     self.act(Act::Url(smooth_platform::opencode::link(&app.name, &id)), at);
                 } else if let Some(a) = session {
@@ -427,6 +435,56 @@ impl App {
                     self.act(Act::Url(link), at);
                 }
             }
+            Act::OpenT3 => self.open_t3(at),
+            Act::ToggleMiniT3 => self.toggle_mini_t3(at.monitor),
+            Act::ToggleAgentsCompact => {
+                self.st.agents_compact ^= true;
+                self.dirty |= topic::AGENTS | topic::VIEW;
+            }
+            Act::CodexThread(url) => {
+                let window = self.st.codex_window();
+                let link = self.link.clone();
+                self.expect();
+                self.close(false);
+                util::thread("codex-thread", move || {
+                    if !jobs::open_codex_thread(&url, window) {
+                        link.send(jobs::Msg::CodexOpenFailed);
+                    }
+                });
+            }
+            Act::FocusAgent { pid, tool } => {
+                let win = smooth_platform::agents::window_for_pid(pid, &self.st.wins).or_else(|| {
+                    let stems: &[&str] = match tool.as_str() {
+                        "VS Code" => &["code", "code - insiders"],
+                        "Antigravity" => &["antigravity"],
+                        "Codex" => &["codex"],
+                        _ => &[],
+                    };
+                    self.st
+                        .wins
+                        .iter()
+                        .find(|w| {
+                            let stem = std::path::Path::new(&w.exe).file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
+                            stems.contains(&stem.as_str())
+                        })
+                        .map(|w| w.hwnd)
+                });
+                if let Some(h) = win {
+                    self.close(false);
+                    wins::activate(h);
+                } else {
+                    let needle = tool.split_whitespace().next().unwrap_or(&tool).to_ascii_lowercase();
+                    let matched = self.st.apps.iter().find(|a| a.name.to_ascii_lowercase().contains(&needle)).map(|a| a.id.clone());
+                    if let Some(id) = matched {
+                        if let Some(window) = self.st.wins.iter().find(|w| self.st.owner.get(&w.hwnd) == Some(&id)).map(|w| w.hwnd) {
+                            self.close(false);
+                            wins::activate(window);
+                        } else {
+                            self.launch(id, false);
+                        }
+                    }
+                }
+            }
             Act::NoteOpen(id) | Act::IslandOpen(id) => {
                 let (note, home) = if matches!(a, Act::IslandOpen(_)) {
                     (self.dismiss_island(id), false)
@@ -434,6 +492,18 @@ impl App {
                     let note = self.st.note(id).cloned();
                     // After a while of focus: to the break that has begun, and to what came in the meantime.
                     let home = self.st.toast.as_ref().is_some_and(|t| t.note.id == id && t.to == To::Timer(true));
+                // Native Windows activation, grouped notifications and tray clicks keep their normal routing.
+                // Use the title index only if Codex supplied no destination.
+                if !home && id != 0 {
+                    if let Some(n) = note.as_ref().filter(|n| !n.local() && n.tray.is_none() && n.click.is_none() && !n.aumid.is_empty()) {
+                        let sender = self.st.sender(n);
+                        let window = self.st.notification_window(n, &sender);
+                        self.expect();
+                        self.close(false);
+                        jobs::open_note(&self.link, n.clone(), sender, window, self.st.cfg.ai.codex);
+                        return;
+                    }
+                }
                     self.dismiss(id);
                     (note, home)
                 };
@@ -957,7 +1027,7 @@ impl App {
             self.st.notes.retain(|n| n.id != filed);
         }
     }
-    fn dismiss(&mut self, id: u64) {
+    pub fn dismiss(&mut self, id: u64) {
         if id == 0 {
             let shown = self.st.toast.as_ref().map(|t| &t.note).filter(|n| n.id == 0).cloned();
             self.dismiss_filed(shown.as_ref());
