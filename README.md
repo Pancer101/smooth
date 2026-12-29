@@ -99,6 +99,10 @@ While a USB stick, a card or an external disk is plugged in, it has a line there
 goes to the next. The clock can have seconds and other dates, the batteries of your Bluetooth devices can be small rings, and what
 you do not need can be hidden, all under *Settings → Islands*.
 
+**Device batteries** in *Settings → Islands* shows charge levels for Bluetooth devices, controllers and supported
+USB receivers, including the MCHOSE X9 over 2.4 GHz. Expand the row to show percentages. The bar shows up to three
+devices with the lowest charge. Open the island to see all readings and click a device to reach its Windows settings.
+
 ![Light theme: weather, home panel and Start](docs/images/light.jpg)
 
 Colours follow the wallpaper. There is a dark and a light theme, keyboard control everywhere, names and values for screen readers,
@@ -137,6 +141,9 @@ language is [a small change](CONTRIBUTING.md#languages).
 | <kbd>Shift</kbd>+*Restart* | restart into the recovery options of Windows |
 
 Each of these can be handed back to Windows in the settings.
+
+In Settings, click a row's title or arrow to show its related options. The control on the right
+changes the main setting. Closing a group keeps your choices.
 
 Turn on *Settings → Bar → Floating panels* to open Start, search, quick settings and other panels above the bar without moving its icons.
 If the bar is at the top, panels open below it. Turn the switch off to let the islands expand again.

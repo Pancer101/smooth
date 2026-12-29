@@ -275,8 +275,10 @@ impl List<'_, '_, '_> {
                 self.ui.plate(rect(r.x, r.y, r.w, r.h + height), ROW_RADIUS, c.card);
                 if let Some(group) = group {
                     let mut head = r;
-                    control = head.cut_right(ctl + 2.0 * ROW_PAD);
-                    self.ui.p.fill(rect(control.x, control.cy() - 10.0, 1.0, 20.0), 0.0, c.line);
+                    if ctl > 0.0 {
+                        control = head.cut_right(ctl + 2.0 * ROW_PAD);
+                        self.ui.p.fill(rect(control.x, control.cy() - 10.0, 1.0, 20.0), 0.0, c.line);
+                    }
                     self.arrow(group, title, head);
                 }
             }
@@ -649,23 +651,29 @@ fn page_rows(l: &mut List, p: Page) {
             let st = l.ui.st;
             let cfg = &st.cfg;
             let look = cfg.games.look;
-            l.section(tr("Game panel"));
             looks(l);
-            if look != GamesLook::Icons {
-                l.pick(
-                    tr("Size of the cards"),
-                    "",
-                    picks!(cfg.games.cards, games.cards; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger),
+            let cards = SettingsGroup::GameCards;
+            if cards.enabled(cfg) || st.settings_groups.progress(cards) > 0.0 {
+                l.group(
+                    cards,
+                    |l| {
+                        l.row(tr("Game panel"), "", 0.0);
+                    },
+                    |l| {
+                        l.pick(
+                            tr("Size of the cards"),
+                            "",
+                            picks!(cfg.games.cards, games.cards; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger),
+                        );
+                        l.toggle(tr("Name the shop"), "", cfg.games.shops, |c| c.games.shops ^= true);
+                        if matches!(look, GamesLook::Spotlight | GamesLook::Carousel) {
+                            l.toggle(tr("Picture behind the cards"), tr("From the game that is chosen"), cfg.games.backdrop, |c| c.games.backdrop ^= true);
+                            l.toggle(tr("Start with one click"), tr("Otherwise the first click only brings a game to the front"), cfg.games.one_click, |c| c.games.one_click ^= true);
+                        }
+                    },
                 );
             }
-            if matches!(look, GamesLook::Spotlight | GamesLook::Carousel) {
-                l.toggle(tr("Picture behind the cards"), tr("From the game that is chosen"), cfg.games.backdrop, |c| c.games.backdrop ^= true);
-                l.toggle(tr("Start with one click"), tr("Otherwise the first click only brings a game to the front"), cfg.games.one_click, |c| c.games.one_click ^= true);
-            }
             l.pick(tr("Order"), tr("Favourites always come first"), picks!(cfg.games.by_name, games.by_name; tr("Recent") => false, tr("By name") => true));
-            if look != GamesLook::Icons {
-                l.toggle(tr("Name the shop"), "", cfg.games.shops, |c| c.games.shops ^= true);
-            }
             l.button(tr("See how it looks"), "", tr("Open"), Act::Open(What::Games));
             l.section(tr("How to open it"));
             l.toggle(tr("Games on the bar"), tr("A button beside Start opens all your games"), cfg.games.button, |c| c.games.button ^= true);
@@ -784,13 +792,20 @@ fn look(l: &mut List) {
         }
         return;
     }
-    l.pick(
+    l.group(
+        SettingsGroup::Windows,
+        |l| {
+            l.pick(
                 tr("Window transitions"),
                 tr("Minimise and restore"),
-                picks!(cfg.look.windows, look.windows; tr("System") => WindowMotion::System, tr("Scale") => WindowMotion::Scale, tr("Sweep") => WindowMotion::Sweep, tr("Peel") => WindowMotion::Peel, tr("Fade") => WindowMotion::Fade),
+                picks!(cfg.look.windows, look.windows;
+                    tr("System") => WindowMotion::System, tr("Scale") => WindowMotion::Scale,
+                    tr("Sweep") => WindowMotion::Sweep, tr("Peel") => WindowMotion::Peel, tr("Fade") => WindowMotion::Fade),
             );
+        },
+        |l| l.toggle(tr("Dock ripple"), tr("Bounce nearby icons when a window lands"), cfg.look.dock_ripple, |c| c.look.dock_ripple ^= true),
+    );
     l.pick(tr("Closing windows"), "", picks!(cfg.look.close, look.close; tr("System") => CloseMotion::System, tr("Electronic") => CloseMotion::Electronic, tr("Light wave") => CloseMotion::Wave));
-    l.toggle(tr("Dock ripple"), tr("Bounce nearby icons when a window lands"), cfg.look.dock_ripple, |c| c.look.dock_ripple ^= true);
     l.toggle(tr("Independent animations"), tr("Keep window and unpin effects when Windows pauses animations"), cfg.look.independent_windows, |c| c.look.independent_windows ^= true);
     l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
     l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
@@ -1036,6 +1051,7 @@ fn island_options(l: &mut List, i: Island) {
     let st = l.ui.st;
     let cfg = &st.cfg;
     match i {
+        Island::Ai => ai_options(l),
         Island::Batteries => {
             l.toggle(tr("Show battery percentages"), "", cfg.bar.battery_percentages, |c| c.bar.battery_percentages ^= true);
         }
@@ -1389,25 +1405,32 @@ fn alerts(l: &mut List) {
     l.toggle(tr("Downloads"), tr("A file waits in the pill once it is complete, to be opened or dragged away"), cfg.alerts.downloads, |c| c.alerts.downloads ^= true);
     l.toggle("Telegram Desktop", tr("Show Telegram pop-ups only in Smooth. Text is recognized on this device."), cfg.alerts.telegram, |c| c.alerts.telegram ^= true);
     l.section(tr("Notification island"));
-    l.toggle(tr("Notification island"), tr("Animated island at the top of the screen"), cfg.alerts.island, |c| c.alerts.island ^= true);
-    if cfg.alerts.island {
-        l.pick(
-            tr("Island size"),
-            "",
-            picks!(cfg.alerts.island_size, alerts.island_size; tr("Auto") => IslandSize::Auto, tr("Small") => IslandSize::Small, tr("Normal") => IslandSize::Normal, tr("Large") => IslandSize::Large),
-        );
-        l.pick(
-            tr("Show island on"),
-            "",
-            picks!(cfg.alerts.island_screen, alerts.island_screen; tr("Main screen") => IslandScreen::Main, tr("Active screen") => IslandScreen::Cursor, tr("Every screen") => IslandScreen::All),
-        );
-        l.pick(
-            tr("Animation speed"),
-            "",
-            picks!(cfg.alerts.island_speed, alerts.island_speed; tr("Fast") => IslandSpeed::Fast, tr("Smooth") => IslandSpeed::Smooth, tr("Ultra smooth") => IslandSpeed::UltraSmooth),
-        );
-        l.button(tr("Test notification"), "", tr("Send"), Act::TestNotification);
-    }
+    l.group(
+        SettingsGroup::NotificationIsland,
+        |l| {
+            l.toggle(tr("Notification island"), tr("Animated island at the top of the screen"), cfg.alerts.island, |c| c.alerts.island ^= true);
+        },
+        |l| {
+            l.pick(
+                tr("Island size"),
+                "",
+                picks!(cfg.alerts.island_size, alerts.island_size;
+                    tr("Auto") => IslandSize::Auto, tr("Small") => IslandSize::Small,
+                    tr("Normal") => IslandSize::Normal, tr("Large") => IslandSize::Large),
+            );
+            l.pick(
+                tr("Show island on"),
+                "",
+                picks!(cfg.alerts.island_screen, alerts.island_screen; tr("Main screen") => IslandScreen::Main, tr("Active screen") => IslandScreen::Cursor, tr("Every screen") => IslandScreen::All),
+            );
+            l.pick(
+                tr("Animation speed"),
+                "",
+                picks!(cfg.alerts.island_speed, alerts.island_speed; tr("Fast") => IslandSpeed::Fast, tr("Smooth") => IslandSpeed::Smooth, tr("Ultra smooth") => IslandSpeed::UltraSmooth),
+            );
+            l.button(tr("Test notification"), "", tr("Send"), Act::TestNotification);
+        },
+    );
     l.section("T3 Code");
     l.pick(
         tr("Agents"),
@@ -1512,6 +1535,15 @@ fn asked(o: Outcome, who: Who) -> String {
     }
     .into()
 }
+fn ai_options(l: &mut List) {
+    let cfg = &l.ui.st.cfg;
+    let all = details();
+    let widest = all.iter().map(|d| l.ui.p.measure(d.1, 13.0, 600)).fold(0.0, f32::max);
+    let label = all.iter().find(|d| d.0 == cfg.ai.detail).map_or("", |d| d.1);
+    l.select(tr("How much to show"), tr("A click always shows everything"), label, widest, Menu::Limits);
+    l.toggle(tr("Outside T3 Code"), tr("Also watch standalone Claude, Codex, Gemini and Copilot sessions"), cfg.bar.standalone_agents, |c| c.bar.standalone_agents ^= true);
+}
+
 fn ai(l: &mut List) {
     let st = l.ui.st;
     let cfg = &st.cfg;
@@ -1586,21 +1618,21 @@ fn ai(l: &mut List) {
         }
     }
     l.section(tr("On the bar"));
-    let all = details();
-    let widest = all.iter().map(|d| l.ui.p.measure(d.1, 13.0, 600)).fold(0.0, f32::max);
-    let label = all.iter().find(|d| d.0 == cfg.ai.detail).map_or("", |d| d.1);
-    l.select(tr("How much to show"), tr("A click always shows everything"), label, widest, Menu::Limits);
+    let on = cfg.bar.zone(Island::Ai).is_some();
+    let sub = l.room(Island::Ai);
+    l.group(
+        SettingsGroup::AiIsland,
+        |l| {
+            l.switch(tr("Show this island"), sub, on, Act::Set(Rc::new(move |c| c.bar.put(Island::Ai, (!on).then_some(Zone::Middle)))));
+        },
+        ai_options,
+    );
     l.pick(tr("Numbers and rings show"), "", picks!(cfg.ai.count, ai.count; tr("What is left") => Count::Left, tr("What is used") => Count::Used));
     l.toggle(tr("Session and week together"), tr("Each account has a ring of its own, the session around the week"), cfg.ai.both, |c| c.ai.both ^= true);
     if !cfg.ai.both {
         l.pick(tr("Which limit"), "", picks!(cfg.ai.number, ai.number; tr("The most used") => Number::Fullest, tr("Session") => Number::Session, tr("Week") => Number::Week));
     }
     l.toggle(tr("Accounts of one service together"), tr("In short lines, for those who have many"), cfg.ai.grouped, |c| c.ai.grouped ^= true);
-    let on = cfg.bar.zone(Island::Ai).is_some();
-    let sub = l.room(Island::Ai);
-    l.switch(tr("Show this island"), sub, on, Act::Set(Rc::new(move |c| c.bar.put(Island::Ai, (!on).then_some(Zone::Middle)))));
-    l.section(tr("Agents"));
-    l.toggle(tr("Outside T3 Code"), tr("Also watch standalone Claude, Codex, Gemini and Copilot sessions"), cfg.bar.standalone_agents, |c| c.bar.standalone_agents ^= true);
     l.section(tr("Notifications"));
     l.toggle(tr("Tell me about my limits"), tr("When one is nearly used up, and when it is back"), cfg.ai.warn, |c| c.ai.warn ^= true);
 }
@@ -1883,6 +1915,42 @@ mod tests {
         assert!(has_child(&draw(&st)));
         st.cfg.search.files = false;
         assert!(!has_child(&draw(&st)));
+    }
+
+    #[test]
+    fn desktop_options_expand_on_their_own_page() {
+        let easel = Easel::new();
+        let mut st = state();
+        st.cfg.look.windows = WindowMotion::Scale;
+        st.cfg.alerts.island = true;
+        st.cfg.games.look = GamesLook::Wall;
+        st.cfg.bar.put(Island::Batteries, Some(Zone::Middle));
+        st.cfg.bar.put(Island::Ai, Some(Zone::Right));
+        let draw = |st: &State, page| {
+            easel.draw(st, screen(1080.0), (612.0, 2800.0), |ui| {
+                let area = ui.p.area();
+                let height = fill(ui, area, true, page);
+                assert!(ui.out.spots.is_empty());
+                assert_eq!(fill(ui, area, false, page), height);
+            })
+        };
+        let now = Instant::now();
+        let still = Motion { reduced: true, ..Default::default() };
+        for (page, group, title) in [
+            (Page::Look, SettingsGroup::Windows, tr("Dock ripple")),
+            (Page::Games, SettingsGroup::GameCards, tr("Name the shop")),
+            (Page::Alerts, SettingsGroup::NotificationIsland, tr("Test notification")),
+            (Page::Ai, SettingsGroup::AiIsland, tr("Outside T3 Code")),
+            (Page::Islands, SettingsGroup::IslandOptions(Island::Ai), tr("Outside T3 Code")),
+            (Page::Islands, SettingsGroup::IslandOptions(Island::Batteries), tr("Show battery percentages")),
+        ] {
+            let visible = |out: &Out| out.spots.iter().any(|s| s.label == title || s.detail == title);
+            let folded = draw(&st, page);
+            assert!(folded.spots.iter().any(|s| matches!(s.act, Act::ToggleSettingsGroup(g) if g == group)), "{group:?}");
+            assert!(!visible(&folded), "{group:?}");
+            st.settings_groups.toggle(group, now, still);
+            assert!(visible(&draw(&st, page)), "{group:?}");
+        }
     }
 
     #[test]

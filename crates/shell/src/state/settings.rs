@@ -1,12 +1,16 @@
 //! Disclosure state belongs to this run of Settings, independently of saved preferences.
 use super::Page;
-use smooth_core::config::{Config, Hide, Island, Shows, Symbol};
+use smooth_core::config::{Config, GamesLook, Hide, Island, Shows, Symbol, WindowMotion};
 use smooth_motion::{Animated, Motion};
 use std::collections::HashMap;
 use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum SettingsGroup {
+    Windows,
+    GameCards,
+    NotificationIsland,
+    AiIsland,
     Screens,
     Reserve,
     IslandOptions(Island),
@@ -28,8 +32,12 @@ impl SettingsGroup {
     pub fn on(page: Page) -> &'static [Self] {
         use SettingsGroup::*;
         match page {
+            Page::Look => &[Windows],
+            Page::Games => &[GameCards],
+            Page::Ai => &[AiIsland],
             Page::Bar => &[Screens, Reserve],
             Page::Islands => &[
+                IslandOptions(Island::Ai),
                 IslandOptions(Island::Batteries),
                 IslandOptions(Island::Disk),
                 IslandOptions(Island::Network),
@@ -42,7 +50,7 @@ impl SettingsGroup {
             ],
             Page::Apps => &[Magnify],
             Page::Search => &[Files, Pinned, AllApps],
-            Page::Alerts => &[Notifications],
+            Page::Alerts => &[Notifications, NotificationIsland],
             Page::Keys => &[WinKey, AltTab],
             Page::Privacy => &[Clipboard],
             _ => &[],
@@ -51,6 +59,10 @@ impl SettingsGroup {
 
     pub fn enabled(self, c: &Config) -> bool {
         match self {
+            Self::Windows => matches!(c.look.windows, WindowMotion::Scale | WindowMotion::Sweep | WindowMotion::Peel),
+            Self::GameCards => c.games.look != GamesLook::Icons,
+            Self::NotificationIsland => c.alerts.island,
+            Self::AiIsland => c.bar.zone(Island::Ai).is_some(),
             Self::Screens => c.bar.all_screens,
             Self::Reserve => c.bar.hide == Hide::Never,
             Self::IslandOptions(i) => c.bar.zone(i).is_some(),
