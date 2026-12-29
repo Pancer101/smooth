@@ -136,6 +136,7 @@ pub enum Island {
     Cpu,
     Disk,
     Network,
+    Batteries,
     #[serde(alias = "agents")]
     Ai,
     Github,
@@ -154,6 +155,7 @@ impl Island {
         Island::Cpu,
         Island::Disk,
         Island::Network,
+        Island::Batteries,
         Island::Ai,
         Island::Github,
         Island::ScreenTime,
@@ -245,6 +247,8 @@ pub struct Bar {
     pub middle_click_closes: bool,
     pub labels: bool,
     pub disk: DiskShows,
+    /// Show percentages beside the device icons on the bar.
+    pub battery_percentages: bool,
     /// Also watch standalone Claude, Codex, Gemini and Copilot sessions outside T3 Code.
     pub standalone_agents: bool,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
@@ -310,6 +314,8 @@ pub struct SearchCfg {
 pub struct Alerts {
     pub do_not_disturb: bool,
     pub in_pill: bool,
+    /// Hide Windows banners while Smooth handles notifications.
+    pub only_ours: bool,
     /// Show notifications in an animated island at the top of the screen.
     pub island: bool,
     pub island_size: IslandSize,
@@ -445,6 +451,7 @@ impl Default for Bar {
             middle_click_closes: false,
             labels: true,
             disk: DiskShows::Free,
+            battery_percentages: false,
             standalone_agents: true,
             pins: None,
             hidden_apps: vec![],
@@ -474,6 +481,7 @@ impl Default for Alerts {
         Self {
             do_not_disturb: false,
             in_pill: true,
+            only_ours: true,
             island: false,
             island_size: IslandSize::Auto,
             island_screen: IslandScreen::Main,
@@ -566,6 +574,10 @@ impl Config {
         };
         c.repair();
         c
+    }
+    /// Reading for Home or login codes alone does not replace Windows banners.
+    pub fn hides_banners(&self) -> bool {
+        self.alerts.only_ours && (self.alerts.in_pill || self.alerts.island)
     }
     /// Does anything need the notifications of other programs? If not, nobody reads them.
     pub fn reads_notifications(&self) -> bool {
@@ -671,6 +683,10 @@ mod tests {
         c.bar.pins = Some(vec!["a".into()]);
         assert!(!Config::parse("[bar]\nall_screens = false").bar.floating_panels);
         c.bar.floating_panels = true;
+        assert!(!c.bar.order.contains(&Island::Batteries));
+        c.bar.order.push(Island::Batteries);
+        assert!(!c.bar.battery_percentages);
+        c.bar.battery_percentages = true;
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
         // What was written before there was a choice.
@@ -764,6 +780,17 @@ standalone_agents = false"#
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
+    }
+    #[test]
+    fn windows_banners_need_a_replacement() {
+        let mut c = Config::parse("[alerts]\nin_pill = true");
+        assert!(c.hides_banners());
+        c.alerts.in_pill = false;
+        assert!(c.reads_notifications() && !c.hides_banners());
+        c.alerts.island = true;
+        assert!(c.hides_banners());
+        c.alerts.only_ours = false;
+        assert!(!Config::parse(&toml::to_string(&c).unwrap()).hides_banners());
     }
     #[test]
     fn notification_island_config_round_trip() {

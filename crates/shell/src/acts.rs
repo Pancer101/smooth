@@ -483,6 +483,12 @@ impl App {
                 self.dirty |= topic::NET;
             }
             Act::RefreshWifi => self.after(Tick::Rescan, 0),
+            Act::RefreshBatteries => self.after(Tick::Batteries, 0),
+            Act::DeviceSettings(kind, container) => {
+                self.expect();
+                self.close(false);
+                smooth_platform::batteries::open_settings(kind, container);
+            }
             Act::Bluetooth(on) => {
                 self.st.net.bluetooth = Some(on);
                 let _ = self.to.net.send(net::Cmd::BluetoothPower(on));
@@ -580,6 +586,10 @@ impl App {
                 self.set(|c| c.weather.town = Some(t));
             }
             Act::Set(f) => self.set(|c| f(c)),
+            Act::ToggleSettingsGroup(group) => {
+                self.st.settings_groups.toggle(group, Instant::now(), self.motion);
+                self.advance_settings_groups();
+            }
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());

@@ -111,18 +111,41 @@ or another language is [a small change](CONTRIBUTING.md#languages).
 
 Each of these can be handed back to Windows in the settings.
 
+In Settings, click a row's title or arrow to show its related options. The control on the right
+changes the main setting. Closing a group keeps your choices.
+
 Turn on *Settings → Bar → Floating panels* to open Start, search, quick settings and other panels above the bar without moving its icons.
 If the bar is at the top, panels open below it. Turn the switch off to let the islands expand again.
 
-To show the bar on the main monitor alone, turn off *Settings → Bar → On every screen*. With a bar on every screen, *Open apps* below it chooses
-whether each shows all open apps or only those with a window on that screen.
+To show the bar on the main monitor alone, turn off *Settings → Bar → On every screen*. With it on,
+expand *On every screen* and use *Open apps* to choose which apps each screen shows.
 
 Turn on *Settings → Bar → Islands → Show desktop* for a button in the corner that works like <kbd>Win</kbd>+<kbd>D</kbd>.
 Click it to show the desktop and click again to bring your windows back. Drag it along the bar to move it.
 
+Turn on *Settings → Bar → Islands → Device batteries* to see the charge of connected peripherals.
+By default the island shows an icon and a charge ring for each device. To add numbers, expand
+*Device batteries* with the arrow beside its switch and turn on *Show battery percentages*.
+Hover or click the island to see percentages even when the switch is off.
+Click a mouse or keyboard in the list to open its page
+under *Bluetooth & devices* in Windows Settings. Select a gamepad to open *Game Controllers*
+(`joy.cpl`). Headphones and speakers open their sound output settings.
+Other devices open their Windows properties or the corresponding settings page if Windows
+supplies no device ID. With more than three devices the bar shows the three lowest levels.
+Some controllers report charge in steps, so their percentages are estimates. Devices that supply no reading are left out.
+Smooth reads Bluetooth and game controller levels from Windows, standard HID battery reports and selected
+USB receivers, including the MCHOSE X9 over 2.4 GHz. The receiver can stay plugged in while the
+headset is off. Smooth shows the X9 once it reports a level. Readings refresh every 30 seconds
+while the island or its panel is visible, and when you open the panel.
+
 To keep a notification-area icon on the bar, open quick settings and choose *Pin icons* beside *In the background*.
 You can also use *Settings → Bar → Tray icons*. Pinned icons appear together while their apps are running.
 Drag the group to move it. When space runs out, select the count to see the rest in quick settings.
+
+Smooth hides duplicate Windows banners by default when the pill or notification island is enabled.
+Calls, alarms and reminders keep their Windows buttons. Notifications stay in Notification Center.
+To see both banners again, turn off *Settings → Notifications → Hide the banners of Windows*.
+Smooth leaves Windows settings unchanged and skips this feature in `--try` mode.
 
 ## Your taskbar always comes back
 

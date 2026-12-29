@@ -2,7 +2,7 @@
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, AppsOn, Config, Island};
+use smooth_core::config::{Agents, AppsOn, Config, GamesLook, Island};
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
@@ -15,6 +15,7 @@ use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::Task;
 use smooth_core::usage::Plan;
+use smooth_motion::{Animated, Motion};
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
 use std::cell::RefCell;
@@ -100,6 +101,19 @@ pub enum Page {
 }
 impl Page {
     pub const ALL: [Page; 12] = [Page::General, Page::Look, Page::Bar, Page::Games, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+
+    pub fn settings_groups(self) -> &'static [SettingsGroup] {
+        use SettingsGroup::*;
+        match self {
+            Self::Look => &[Windows],
+            Self::Bar => &[Screens, AutoHide, Disk, Batteries, BarAi],
+            Self::Games => &[GameCards],
+            Self::Alerts => &[NotificationIsland],
+            Self::Ai => &[AiIsland],
+            Self::Privacy => &[Clipboard],
+            _ => &[],
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -267,6 +281,8 @@ pub enum Act {
     Session(Session),
     Wifi(bool),
     RefreshWifi,
+    RefreshBatteries,
+    DeviceSettings(smooth_core::bluetooth::DeviceKind, u128),
     Bluetooth(bool),
     Connect(String, bool),
     Disconnect,
@@ -285,6 +301,7 @@ pub enum Act {
     Copy(String),
     Town(Town),
     Set(Change),
+    ToggleSettingsGroup(SettingsGroup),
     Autostart(bool),
     Claude(Claude),
     /// Ask for a new version now.
@@ -432,8 +449,122 @@ pub enum StartImport {
     Failed,
 }
 
+/// Stable identities for independent disclosures, regardless of language or row order.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum SettingsGroup {
+    Windows,
+    Screens,
+    AutoHide,
+    Disk,
+    Batteries,
+    GameCards,
+    NotificationIsland,
+    BarAi,
+    AiIsland,
+    Clipboard,
+}
+
+impl SettingsGroup {
+    pub fn available(self, cfg: &Config) -> bool {
+        use smooth_core::config::{Hide, WindowMotion};
+        match self {
+            Self::Windows => matches!(cfg.look.windows, WindowMotion::Scale | WindowMotion::Sweep | WindowMotion::Peel),
+            Self::Screens => cfg.bar.all_screens,
+            Self::AutoHide => cfg.bar.hide == Hide::Never,
+            Self::Disk => cfg.bar.order.contains(&Island::Disk),
+            Self::Batteries => cfg.bar.order.contains(&Island::Batteries),
+            Self::GameCards => cfg.games.look != GamesLook::Icons,
+            Self::NotificationIsland => cfg.alerts.island,
+            Self::BarAi | Self::AiIsland => cfg.bar.order.contains(&Island::Ai),
+            Self::Clipboard => cfg.feeds.clipboard,
+        }
+    }
+}
+
+/// Sample every section at the same instant for both measurement and all painted strips.
+pub struct SettingsGroups {
+    slides: HashMap<SettingsGroup, Animated>,
+    // The game card heading itself disappears in Icons mode. Keep the outgoing layout while folding.
+    game_heading: Option<(GamesLook, Animated)>,
+    frame: Instant,
+}
+
+impl SettingsGroups {
+    fn new(frame: Instant) -> Self {
+        Self { slides: HashMap::new(), game_heading: None, frame }
+    }
+
+    pub fn open(&self, group: SettingsGroup) -> bool {
+        self.slides.get(&group).is_some_and(|s| s.target() == 1.0)
+    }
+
+    pub fn progress(&self, group: SettingsGroup) -> f32 {
+        self.slides.get(&group).map_or(0.0, |s| s.value(self.frame).clamp(0.0, 1.0))
+    }
+
+    pub fn toggle(&mut self, group: SettingsGroup, now: Instant, motion: Motion) {
+        self.set_open(group, !self.open(group), now, motion);
+    }
+
+    fn set_open(&mut self, group: SettingsGroup, open: bool, now: Instant, motion: Motion) {
+        let slide = self.slides.entry(group).or_insert_with(|| Animated::new(0.0));
+        slide.go(now, if open { 1.0 } else { 0.0 }, motion.feedback());
+        self.frame = now;
+    }
+
+    /// Only reveal newly available controls on the page where the user made the change.
+    /// Other edits leave manually folded sections alone.
+    pub fn changed(&mut self, page: Page, was: &Config, cfg: &Config, now: Instant, motion: Motion) {
+        for &group in page.settings_groups() {
+            let enabled = group.available(cfg);
+            if enabled == group.available(was) {
+                continue;
+            }
+            if self.open(group) != enabled {
+                self.set_open(group, enabled, now, motion);
+            }
+            if group == SettingsGroup::GameCards {
+                let target = if enabled { 1.0 } else { 0.0 };
+                let (look, slide) = self.game_heading.get_or_insert_with(|| (was.games.look, Animated::new(1.0 - target)));
+                *look = if enabled { cfg.games.look } else { was.games.look };
+                slide.go(now, target, motion.feedback());
+            }
+        }
+    }
+
+    pub fn game_cards(&self, current: GamesLook) -> (GamesLook, f32) {
+        match self.game_heading {
+            Some((old, slide)) => (if current == GamesLook::Icons { old } else { current }, slide.value(self.frame).clamp(0.0, 1.0)),
+            None => (current, if current == GamesLook::Icons { 0.0 } else { 1.0 }),
+        }
+    }
+
+    /// Return whether another frame is needed. A disabled parent folds up too.
+    pub fn advance(&mut self, now: Instant, cfg: &Config, motion: Motion) -> bool {
+        self.frame = now;
+        if self.game_heading.is_some_and(|(_, slide)| motion.reduced || slide.settled(now)) {
+            self.game_heading = None;
+        }
+        let mut moving = self.game_heading.is_some();
+        self.slides.retain(|group, slide| {
+            if slide.target() != 0.0 && !group.available(cfg) {
+                slide.go(now, 0.0, motion.feedback());
+            }
+            if motion.reduced {
+                slide.set(slide.target());
+            }
+            let active = !slide.settled(now);
+            moving |= active;
+            active || slide.target() != 0.0
+        });
+        moving
+    }
+}
+
 pub struct State {
     pub cfg: Config,
+    /// Open sections in Settings, independent of the saved settings.
+    pub settings_groups: SettingsGroups,
     pub look: os::util::SystemLook,
     pub pal: Palette,
     /// Taken from the wallpaper.
@@ -481,6 +612,8 @@ pub struct State {
     pub sound: os::audio::Sound,
     pub mixer: bool,
     pub net: os::net::Net,
+    pub batteries: Vec<smooth_core::batteries::Battery>,
+    pub refreshing_batteries: bool,
     pub battery: Option<os::power::Battery>,
     pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
@@ -559,6 +692,7 @@ impl State {
         State {
             pal: Palette::new(true, accent, cfg.look.tint),
             cfg,
+            settings_groups: SettingsGroups::new(Instant::now()),
             look,
             accent,
             now,
@@ -594,6 +728,8 @@ impl State {
             sound: Default::default(),
             mixer: false,
             net: Default::default(),
+            batteries: vec![],
+            refreshing_batteries: false,
             battery: None,
             screens: vec![],
             mode: None,
@@ -875,12 +1011,91 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_groups_follow_activation_on_the_current_page_only() {
+        use SettingsGroup::*;
+        let start = Instant::now();
+        let mut groups = SettingsGroups::new(start);
+        let mut off = Config::default();
+        off.bar.order.retain(|i| *i != Island::Ai);
+        let mut on = off.clone();
+        on.bar.order.push(Island::Ai);
+        let motion = Motion::default();
+        groups.changed(Page::Ai, &off, &on, start, motion);
+        assert!(groups.open(AiIsland));
+        assert!(!groups.open(BarAi));
+
+        // A quick off/on reverses from the current position, even before the first slide settles.
+        let halfway = start + Duration::from_millis(55);
+        groups.changed(Page::Ai, &on, &off, halfway, motion);
+        assert!(groups.advance(halfway, &off, motion));
+        assert!(!groups.open(AiIsland));
+        let reverse = halfway + Duration::from_millis(45);
+        assert!(groups.advance(reverse, &off, motion));
+        let position = groups.progress(AiIsland);
+        assert!(position > 0.0 && position < 1.0);
+        groups.changed(Page::Ai, &off, &on, reverse, motion);
+        assert_eq!(groups.progress(AiIsland), position);
+        let end = start + Duration::from_secs(1);
+        assert!(!groups.advance(end, &on, motion));
+        assert_eq!(groups.progress(AiIsland), 1.0);
+
+        let still = Motion { reduced: true, ..motion };
+        groups.toggle(AiIsland, end, still);
+        let mut edited = on.clone();
+        edited.bar.standalone_agents ^= true;
+        groups.changed(Page::Ai, &on, &edited, end, still);
+        assert!(!groups.open(AiIsland));
+        groups.changed(Page::Bar, &off, &on, end, still);
+        assert_eq!(groups.progress(BarAi), 1.0);
+        assert!(!groups.advance(end, &off, still));
+        assert_eq!(groups.progress(BarAi), 0.0);
+    }
+
+    #[test]
+    fn settings_groups_reverse_in_place_and_stop_when_motion_is_off() {
+        let frame = Instant::now();
+        let mut options = SettingsGroups::new(frame);
+        let mut cfg = Config::default();
+        cfg.bar.order.extend([Island::Batteries, Island::Disk]);
+        let motion = Motion::default();
+        options.toggle(SettingsGroup::Batteries, frame, motion);
+        let midway = frame + Duration::from_millis(55);
+        assert!(options.advance(midway, &cfg, motion));
+        let position = options.progress(SettingsGroup::Batteries);
+        assert!(position > 0.0 && position < 1.0);
+        options.toggle(SettingsGroup::Batteries, midway, motion);
+        assert_eq!(options.progress(SettingsGroup::Batteries), position);
+        assert!(!options.open(SettingsGroup::Batteries));
+        options.toggle(SettingsGroup::Disk, midway, motion);
+        assert!(options.advance(midway + Duration::from_millis(80), &cfg, motion));
+        assert!(options.progress(SettingsGroup::Batteries) < position);
+        assert!(options.progress(SettingsGroup::Disk) > position);
+        let still = Motion { reduced: true, ..motion };
+        assert!(!options.advance(midway + Duration::from_millis(90), &cfg, still));
+        assert_eq!(options.progress(SettingsGroup::Disk), 1.0);
+        assert_eq!(options.progress(SettingsGroup::Batteries), 0.0);
+        options.toggle(SettingsGroup::Disk, midway + Duration::from_millis(100), still);
+        assert_eq!(options.progress(SettingsGroup::Disk), 0.0);
+    }
+
     #[test]
     fn island_click_only_opens_the_requested_notification() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         let until = Instant::now();
         let toast = |id| Toast {
-            note: os::notify::Note { id, app: "Codex".into(), aumid: smooth_core::toast::CODEX_APP.into(), title: format!("Task {id}"), body: String::new(), at: 1, link: None, face: None },
+            note: os::notify::Note {
+                id,
+                app: "Codex".into(),
+                aumid: smooth_core::toast::CODEX_APP.into(),
+                title: format!("Task {id}"),
+                body: String::new(),
+                at: 1,
+                link: None,
+                face: None,
+                asks: false,
+            },
             until,
             to: To::Sender,
         };
@@ -897,7 +1112,7 @@ mod tests {
     fn notification_prefers_the_matching_sender_and_window() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         let id = smooth_core::toast::CODEX_APP;
-        let mut n = os::notify::Note { id: 1, app: "Codex".into(), aumid: id.into(), title: "Build".into(), body: String::new(), at: 1, link: None, face: None };
+        let mut n = os::notify::Note { id: 1, app: "Codex".into(), aumid: id.into(), title: "Build".into(), body: String::new(), at: 1, link: None, face: None, asks: false };
         for (hwnd, app, title) in [(10, "Other", "Build"), (11, id, "Codex"), (12, id, "Build - Codex")] {
             st.wins.push(os::wins::Win { hwnd, title: title.into(), aumid: app.into(), exe: String::new(), pid: hwnd as u32 + 50, minimized: true, monitor: 1 });
         }

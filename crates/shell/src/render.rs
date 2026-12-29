@@ -68,10 +68,33 @@ pub fn run(args: &[String]) -> Result<()> {
             std::process::exit(2);
         };
         let out = args.get(1).cloned().unwrap_or("out.png".into());
+        let mut scroll = 0.0;
+        if let [What::Settings(page)] = list.as_slice() {
+            use SettingsGroup::*;
+            let (default_scroll, example) = match name {
+                "settings-motion" => (210.0, Some(Windows)),
+                "settings-islands" => (605.0, Some(Batteries)),
+                "settings-island" => (110.0, Some(NotificationIsland)),
+                _ => (0.0, None),
+            };
+            scroll = val("scroll").and_then(|v| v.parse::<u32>().ok()).map_or(default_scroll, |y| y as f32);
+            // Render the featured card, or all groups with expanded. Sample either direction with elapsed=<ms> [collapse].
+            let elapsed = val("elapsed").and_then(|ms| ms.parse::<u32>().ok()).unwrap_or(1000);
+            let start = Instant::now();
+            for &group in page.settings_groups() {
+                if group.available(&st.cfg) && (has("expanded") || Some(group) == example) {
+                    if has("collapse") {
+                        st.settings_groups.toggle(group, start, smooth_motion::Motion { reduced: true, ..Default::default() });
+                    }
+                    st.settings_groups.toggle(group, start, Default::default());
+                }
+            }
+            st.settings_groups.advance(start + Duration::from_millis(elapsed.into()), &st.cfg, Default::default());
+        }
         // The first pass finds out which pictures are needed, and those may ask for others.
         for _ in 0..4 {
             gfx.shared.cut();
-            let (w, h, px) = paint(&gfx, &st, &list, scale, name == "settings-motion")?;
+            let (w, h, px) = paint(&gfx, &st, &list, scale, scroll)?;
             let wanted: Vec<String> = st.wanted.borrow_mut().drain().collect();
             let last = wanted.is_empty();
             for k in wanted {
@@ -110,6 +133,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     at: now - (6 - id as i64) * 55,
                     link: None,
                     face: None,
+                    asks: false,
                 },
             );
         }
@@ -122,6 +146,34 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             return Some(vec![]);
         }
         "bar" => return Some(vec![]),
+        "bar-batteries" | "island-batteries" | "island-batteries-percent" | "widget-batteries" | "batteries-empty" | "batteries-many" => {
+            use smooth_core::batteries::Battery;
+            use smooth_core::bluetooth::DeviceKind::*;
+            st.batteries = [("MCHOSE A7 V2 Ultra+", Mouse, 68, false), ("MX Keys Mini", Keyboard, 19, false), ("MCHOSE X9", Headphones, 85, true), ("DualSense", Gamepad, 45, false)]
+                .into_iter()
+                .map(|(name, kind, percent, charging)| Battery { name: name.into(), kind, container: 0, percent, charging })
+                .collect();
+            if name == "batteries-empty" {
+                st.batteries.clear();
+            }
+            st.cfg.bar.battery_percentages = name == "island-batteries-percent";
+            if matches!(name, "bar-batteries" | "island-batteries" | "island-batteries-percent") {
+                st.batteries.pop();
+            }
+            if matches!(name, "island-batteries" | "island-batteries-percent") {
+                return Some(vec![What::Island(Island::Batteries)]);
+            }
+            if matches!(name, "bar-batteries" | "batteries-many") {
+                st.cfg.bar.order = vec![Island::Status, Island::Pill, Island::Apps, Island::Batteries];
+                st.code = None;
+                return Some(vec![]);
+            }
+            What::Widget(Island::Batteries)
+        }
+        "settings-islands" => {
+            st.cfg.bar.order.push(Island::Batteries);
+            What::Settings(Page::Bar)
+        }
         "settings-motion" => {
             st.cfg.look.windows = WindowMotion::Sweep;
             st.cfg.look.close = CloseMotion::Wave;
@@ -630,7 +682,7 @@ fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
 }
 
 /// One view the way the compositor would show it.
-fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, motion: bool) -> Out {
+fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f32) -> Out {
     let mut out = Out::default();
     p.inner(r, |p| {
         let mut ui = Ui::new(p, st, ctx);
@@ -674,8 +726,7 @@ fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, motion: bool) 
         }
         if let Some((r, h)) = out.body {
             p.clip(r);
-            // In the motion example start at the shadow slider, above the window controls.
-            let scroll = if motion { (h - r.h).clamp(0.0, 210.0) } else { 0.0 };
+            let scroll = (h - r.h).clamp(0.0, scroll);
             p.inner(rect(r.x, r.y - scroll, r.w, h), |p| {
                 let mut ui = Ui::new(p, st, ctx);
                 views::body(&mut ui, w);
@@ -701,7 +752,7 @@ fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, motion: bool) 
     });
     out
 }
-fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, motion: bool) -> Result<(u32, u32, Vec<u8>)> {
+fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, scroll: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
     let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
     let (w, h) = match list.first() {
@@ -724,7 +775,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, motion: bool) -> 
                     let r = r.offset(0.0, h - ctx.h);
                     let what = What::Island(i);
                     glass(p, st, r, views::radius(&what, r.h));
-                    view(p, st, ctx, &what, r, false);
+                    view(p, st, ctx, &what, r, 0.0);
                 }
             }
             Some(x) => {
@@ -732,7 +783,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, motion: bool) -> 
                 if !views::bare(st, x) {
                     glass(p, st, r, views::radius(x, r.h));
                 }
-                view(p, st, ctx, x, r, motion);
+                view(p, st, ctx, x, r, scroll);
                 if let Some(f) = st.start_folder().filter(|_| *x == What::Start) {
                     let sheet = What::StartFolder(f.id);
                     let (w, h) = views::start::folder_size(st, ctx);
@@ -740,7 +791,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, motion: bool) -> 
                     let radius = views::radius(&sheet, h);
                     p.fill(folder, radius, st.pal.tint.0.alpha(1.0));
                     glass(p, st, folder, radius);
-                    view(p, st, ctx, &sheet, folder, motion);
+                    view(p, st, ctx, &sheet, folder, 0.0);
                 }
             }
         }
@@ -858,7 +909,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         sessions: vec![ses(r"C:\Windows\explorer.exe", 0.8, false), ses(r"C:\Windows\notepad.exe", 0.4, true), ses("", 0.5, false)],
     };
     let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
-    let bt = |n: &str, connected, battery| os::net::Bluetooth { name: n.into(), connected, battery };
+    let bt = |n: &str, connected, battery| os::net::Bluetooth { name: n.into(), connected, battery, ..Default::default() };
     st.net = os::net::Net {
         online: true,
         name: "Lighthouse".into(),
@@ -896,6 +947,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         at: utc - ago,
         face: None,
         link: None,
+        asks: false,
     };
     st.notes = vec![
         note(1, "Mail", "MSEdge", "Olek Kowal", "Are we still on for tomorrow? I can bring the prints.", 240),

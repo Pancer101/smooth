@@ -4,6 +4,8 @@ use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::{summary as agent_summary, Phase, ServiceStatus};
+use smooth_core::batteries::{self, Battery};
+use smooth_core::bluetooth::DeviceKind;
 use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::config::{Ai, Count, Detail, DiskShows, Island};
 use smooth_core::date::{countdown, minutes, Date};
@@ -84,7 +86,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
         // Without words on it, it says them when pointed at.
         s.tip = match i {
-            Island::Ai if !s.detail.is_empty() => Some(s.detail.clone()),
+            Island::Ai | Island::Batteries if !s.detail.is_empty() => Some(s.detail.clone()),
             Island::ShowDesktop => Some(s.label.clone()),
             _ => None,
         };
@@ -140,6 +142,19 @@ fn detail(st: &State, i: Island) -> String {
             DiskShows::Activity => format!("{}: {}", d.letter, tr("{} active").replace("{}", &percent(d.busy))),
         }),
         Island::Network => format!("{} {}, {} {}", tr("Download"), speed(s.down), tr("Upload"), speed(s.up)),
+        Island::Batteries if st.batteries.is_empty() => tr("No battery levels available.").into(),
+        Island::Batteries => st
+            .batteries
+            .iter()
+            .map(|b| {
+                let mut s = format!("{} {}", b.name, b.level());
+                if b.charging {
+                    s.push_str(&format!(" ({})", tr("Charging")));
+                }
+                s
+            })
+            .collect::<Vec<_>>()
+            .join(" · "),
         Island::Ai => {
             let limits: Vec<_> = on_bar(st).map(|(p, w)| format!("{} {}", p.name, percent(st.cfg.ai.shown(w.used / 100.0)))).collect();
             let what = if st.cfg.ai.count == Count::Left && !limits.is_empty() { format!("{} ", tr("Left:")) } else { String::new() };
@@ -185,6 +200,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Cpu => w("Processor"),
         Island::Disk => w("Disks"),
         Island::Network => w("Network"),
+        Island::Batteries => w("Device batteries"),
         Island::Ai => w("AI limits"),
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
@@ -355,6 +371,60 @@ fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
     f.gap(5.0);
 }
 
+pub(super) fn device_glyph(kind: DeviceKind) -> char {
+    match kind {
+        DeviceKind::Mouse => g::MOUSE,
+        DeviceKind::Keyboard => g::KEYBOARD,
+        DeviceKind::Gamepad => g::GAME,
+        DeviceKind::Headphones => g::HEADPHONES,
+        DeviceKind::Speaker => g::SPEAKER,
+        DeviceKind::Phone => g::PHONE,
+        DeviceKind::Other => g::BLUETOOTH,
+    }
+}
+
+pub(super) fn battery_color(c: &Palette, b: &Battery) -> Color {
+    match b.percent {
+        _ if b.charging => c.good,
+        0..=10 => c.bad,
+        11..=20 => c.warn,
+        _ => c.accent,
+    }
+}
+
+fn batteries(f: &mut Flow, all: &[Battery], percentages: bool) {
+    let c = f.c;
+    if all.is_empty() {
+        f.gap(10.0);
+        f.icon(g::BATTERY[0], 17.0, c.faint);
+        f.gap(4.0);
+        f.text("—", 12.5, 400, c.dim);
+        return f.gap(10.0);
+    }
+    let shown = batteries::on_bar(all);
+    let extra = all.len() - shown.len();
+    f.gap(8.0);
+    for (i, b) in shown.iter().enumerate() {
+        if i > 0 {
+            f.gap(8.0);
+        }
+        f.add(26.0, |ui, r| {
+            ui.p.ring(r.cx(), r.cy(), 12.0, 2.0, b.percent as f32 / 100.0, battery_color(&c, b), c.track);
+            ui.p.icon(device_glyph(b.kind), r, 13.0, c.text);
+        });
+        if percentages {
+            f.gap(4.0);
+            let like = smooth_core::i18n::percent(100);
+            f.sized(&b.level(), &like, 12.5, 600, if b.charging || b.percent <= 20 { battery_color(&c, b) } else { c.text });
+        }
+    }
+    if extra > 0 {
+        f.gap(7.0);
+        f.text(&format!("+{extra}"), 12.5, 600, c.dim);
+    }
+    f.gap(9.0);
+}
+
 fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let c = f.c;
     let day = Date::of(st.now);
@@ -362,6 +432,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Pill => return pill(f, st, ctx.monitor),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
+        Island::Batteries => return batteries(f, &st.batteries, st.cfg.bar.battery_percentages),
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         Island::Status => {
             f.gap(6.0);
@@ -1015,7 +1086,7 @@ mod tests {
         use super::*;
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
-        let note = |id, app: &str| smooth_platform::notify::Note { id, app: app.into(), aumid: app.into(), title: "Codex".into(), body: String::new(), at: 1, link: None, face: None };
+        let note = |id, app: &str| smooth_platform::notify::Note { id, app: app.into(), aumid: app.into(), title: "Codex".into(), body: String::new(), at: 1, link: None, face: None, asks: false };
         st.notes = vec![note(1, "Codex"), note(2, "Mail"), note(3, "Claude"), note(4, "Codex")];
         st.toast = Some(Toast { note: st.notes[0].clone(), until: std::time::Instant::now(), to: To::Sender });
         assert_eq!(st.unread_completions(), 0);
@@ -1061,6 +1132,25 @@ mod tests {
         assert_eq!(st.unread_completions(), 0);
         assert!(!detail(&st, Island::Ai).contains(tr("Unread results")));
         assert_eq!(agent_badges(&st), [(Phase::Approval, 1), (Phase::Question, 1), (Phase::Done, 0)]);
+    }
+
+    #[test]
+    fn batteries_open_the_list_and_describe_even_the_overflow() {
+        use super::*;
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        assert!(matches!(whole(&st, Island::Batteries), Some((_, Act::Toggle(What::Widget(Island::Batteries))))));
+        assert_eq!(detail(&st, Island::Batteries), tr("No battery levels available."));
+        st.batteries = ["A", "B", "C", "D"]
+            .into_iter()
+            .zip([10, 0, 100, 25])
+            .map(|(name, percent)| Battery { name: name.into(), kind: DeviceKind::Mouse, container: 0, percent, charging: percent == 0 })
+            .collect();
+        let description = detail(&st, Island::Batteries);
+        for b in &st.batteries {
+            assert!(description.contains(&format!("{} {}", b.name, smooth_core::i18n::percent(b.percent))));
+        }
+        assert!(description.contains(tr("Charging")));
     }
 
     #[test]

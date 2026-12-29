@@ -16,6 +16,7 @@ const TOP: usize = 6;
 const TRANSPORT: f32 = 44.0;
 const AI_TABS: f32 = 44.0;
 const AI_HEADER: f32 = 34.0;
+const BATTERY_ROW: f32 = 62.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
 
@@ -32,6 +33,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Widget(i) => match i {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
+            Island::Batteries => (352.0, (PAD * 2.0 + 40.0 + st.batteries.len().clamp(1, 6) as f32 * BATTERY_ROW).min(max)),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => {
                 let body = match st.ai_tab {
@@ -143,6 +145,24 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
             a.cut_top(6.0);
             ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
+        }
+        Island::Batteries => {
+            let mut head = a.cut_top(30.0);
+            let refresh = head.cut_right(30.0);
+            if st.refreshing_batteries {
+                ui.p.icon(g::CLOCK, refresh, 15.0, c.dim);
+            } else {
+                ui.icon_button(refresh, g::REFRESH, tr("Refresh"), Act::RefreshBatteries).tip = Some(tr("Refresh").into());
+            }
+            ui.text(tr("Device batteries"), head, 16.0, 600, c.text);
+            a.cut_top(10.0);
+            if st.batteries.is_empty() {
+                ui.card(a);
+                let message = if st.refreshing_batteries { tr("Refreshing…") } else { tr("No battery levels available.") };
+                ui.center(message, a.inset(10.0, 0.0), 13.0, 400, c.dim);
+            } else {
+                ui.out.body = Some((a, st.batteries.len() as f32 * BATTERY_ROW));
+            }
         }
         Island::Ai => ai_panel(ui, a),
         Island::Github => github(ui, a),
@@ -745,6 +765,38 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
 pub fn body(ui: &mut Ui, w: &What) {
     let st = ui.st;
     let mut a = ui.p.area();
+    if *w == What::Widget(Island::Batteries) {
+        let c = ui.c;
+        for b in &st.batteries {
+            let row = a.cut_top(BATTERY_ROW).inset(0.0, 3.0);
+            ui.card(row);
+            let mut r = row.inset(14.0, 0.0);
+            let col = battery_color(&c, b);
+            let icon = r.cut_left(28.0);
+            ui.p.icon(device_glyph(b.kind), icon, 20.0, c.text);
+            r.cut_left(11.0);
+            ui.p.icon(g::RIGHT, r.cut_right(12.0), 11.0, c.dim);
+            r.cut_right(10.0);
+            let mut line = rect(r.x, r.y + 8.0, r.w, 22.0);
+            let level = b.level();
+            let number = line.cut_right(ui.p.measure(&level, 14.0, 600) + 4.0);
+            ui.right(&level, number, 14.0, 600, if b.charging || b.percent <= 20 { col } else { c.text });
+            if b.charging {
+                ui.p.icon(g::BOLT, line.cut_right(16.0), 13.0, col);
+            }
+            line.cut_right(6.0);
+            ui.text(&b.name, line, 13.5, 600, c.text);
+            let track = rect(r.x, r.y + 37.0, r.w, 5.0);
+            ui.p.fill(track, 2.5, c.track);
+            if b.percent > 0 {
+                ui.p.fill(rect(track.x, track.y, (track.w * b.percent as f32 / 100.0).max(5.0), track.h), 2.5, col);
+            }
+            let spot = ui.spot(row, &b.name, 16.0, Act::DeviceSettings(b.kind, b.container));
+            spot.detail = if b.charging { format!("{level}, {}", tr("Charging")) } else { level };
+            spot.tip = Some(tr("Open settings").into());
+        }
+        return;
+    }
     if *w == What::Widget(Island::Ai) {
         if st.ai_tab == AiTab::Limits {
             for p in plans(st) {

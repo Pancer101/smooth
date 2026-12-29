@@ -7,6 +7,7 @@ use smooth_core::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -1014,6 +1015,8 @@ pub enum Change {
     Moved,
     /// A taskbar window of Explorer was shown.
     Taskbar,
+    /// Smooth moved a Windows notification banner off screen.
+    Banner,
     /// A window like the one Windows shows the volume in; which one.
     Bubble(isize),
 }
@@ -1155,6 +1158,60 @@ fn zoom_changed(w: HWND, started: Instant) -> Option<ZoomChange> {
     Some(ZoomChange { screen: new.screen, window: new.window, owner: pid(w), from: old.bounds, expanding: new.maximized, started })
 }
 
+static HIDE_BANNERS: AtomicBool = AtomicBool::new(false);
+#[derive(Default)]
+struct BannerWindow {
+    /// The shared banner window and its last position on screen.
+    hidden: Option<(isize, i32, i32)>,
+    /// Leave a restored banner alone until Windows dismisses it.
+    restored: Option<isize>,
+}
+static BANNER: Mutex<BannerWindow> = Mutex::new(BannerWindow { hidden: None, restored: None });
+
+pub fn hide_banners(hide: bool) {
+    if HIDE_BANNERS.swap(hide, Relaxed) && !hide {
+        restore_banner();
+    }
+}
+
+/// The title is localised. Notification Center has the same class and process but is narrower.
+fn is_banner(h: HWND) -> bool {
+    unsafe {
+        let (mut r, mut pid) = (RECT::default(), 0);
+        if class(h) != "Windows.UI.Core.CoreWindow" || GetWindowRect(h, &mut r).is_err() || !banner_wide(r.right - r.left, GetDpiForWindow(h)) {
+            return false;
+        }
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        process_path(pid).is_some_and(|e| file_stem(&e).eq_ignore_ascii_case("ShellExperienceHost"))
+    }
+}
+fn banner_wide(w: i32, dpi: u32) -> bool {
+    dpi != 0 && (w * 96 - 396 * dpi as i32).abs() <= 2 * 96
+}
+fn move_banner(h: HWND, x: i32, y: i32) -> bool {
+    unsafe { SetWindowPos(h, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS).is_ok() }
+}
+/// Windows positions the shared window afresh for each notification, even if Smooth was killed.
+fn put_away(h: HWND) -> bool {
+    const BELOW: i32 = 30000;
+    let mut r = RECT::default();
+    let mut b = BANNER.lock().unwrap();
+    if !HIDE_BANNERS.load(Relaxed) || b.restored == Some(id(h)) || cloaked(h) || unsafe { GetWindowRect(h, &mut r) }.is_err() || r.top >= BELOW {
+        return false;
+    }
+    move_banner(h, r.left, BELOW) && b.hidden.replace((id(h), r.left, r.top)).is_none()
+}
+/// Bring back a banner that needs its buttons or has no matching notification in Smooth.
+pub fn restore_banner() -> bool {
+    let mut b = BANNER.lock().unwrap();
+    let Some((h, x, y)) = b.hidden.take() else { return false };
+    if cloaked(hwnd(h)) || !is_banner(hwnd(h)) || !move_banner(hwnd(h), x, y) {
+        return false;
+    }
+    b.restored = Some(h);
+    true
+}
+
 /// Report `Change::Moved` as well.
 pub static FOLLOW: AtomicBool = AtomicBool::new(false);
 /// While a window is dragged it moves with every step of the mouse; this often is enough.
@@ -1166,6 +1223,7 @@ thread_local! {
     static PLACEMENT: Cell<Option<Placement>> = const { Cell::new(None) };
     static DRAGGING: Cell<isize> = const { Cell::new(0) };
     static FOLLOWED: Cell<Option<(isize, HWINEVENTHOOK)>> = const { Cell::new(None) };
+    static BANNERS: Cell<Option<(isize, HWINEVENTHOOK)>> = const { Cell::new(None) };
     static MOVED: Cell<Option<Instant>> = const { Cell::new(None) };
     static SHOWN: Cell<Option<Instant>> = const { Cell::new(None) };
 }
@@ -1189,6 +1247,8 @@ pub fn watch(post: Post<Change>) {
             return;
         }
         let what = match ev {
+            EVENT_OBJECT_UNCLOAKED if HIDE_BANNERS.load(Relaxed) && is_banner(h) => return banner(h, true),
+            EVENT_OBJECT_CLOAKED if BANNERS.get().is_some_and(|(w, _)| w == id(h)) => return banner(h, false),
             EVENT_OBJECT_NAMECHANGE => {
                 if !FOLDER_PINS.load(Relaxed) || !matches!(class(h).as_str(), "CabinetWClass" | "ExploreWClass" | "ShellTabWindowClass") {
                     return;
@@ -1308,6 +1368,33 @@ pub fn watch(post: Post<Change>) {
             }
         });
     }
+    /// Windows may reposition its banner after showing it and as more notifications arrive.
+    unsafe extern "system" fn moved(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
+        if obj == OBJID_WINDOW.0 && child == 0 && BANNERS.get().is_some_and(|(w, _)| w == id(h)) && put_away(h) {
+            tell(Change::Banner);
+        }
+    }
+    fn banner(h: HWND, there: bool) {
+        if let Some((_, old)) = BANNERS.take() {
+            let _ = unsafe { UnhookWinEvent(old) };
+        }
+        if !there {
+            *BANNER.lock().unwrap() = BannerWindow::default();
+            return;
+        }
+        let thread = unsafe { GetWindowThreadProcessId(h, None) };
+        if thread == 0 {
+            return;
+        }
+        let e = EVENT_OBJECT_LOCATIONCHANGE;
+        let listener = unsafe { SetWinEventHook(e, e, None, Some(moved), 0, thread, WINEVENT_OUTOFCONTEXT) };
+        if !listener.is_invalid() {
+            BANNERS.set(Some((id(h), listener)));
+            if put_away(h) {
+                tell(Change::Banner);
+            }
+        }
+    }
     /// Places are reported for everything that moves, the pointer included, so listen to one thread only.
     fn follow(h: HWND) {
         unsafe {
@@ -1388,6 +1475,16 @@ pub fn describe(exe: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_banner_is_wider_than_the_notification_centre() {
+        // 396 and 360 logical pixels, respectively.
+        for dpi in [96, 120, 144, 168, 192, 240] {
+            assert!(banner_wide(396 * dpi as i32 / 96, dpi));
+            assert!(!banner_wide(360 * dpi as i32 / 96, dpi));
+        }
+        assert!(!banner_wide(1, 0));
+    }
 
     #[test]
     fn a_window_shows_the_icon_it_was_given() {
