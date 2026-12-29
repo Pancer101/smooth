@@ -79,10 +79,9 @@ pub fn provider_label(raw: &str, service: Service) -> String {
 }
 
 /// Where an agent runs, and how a click reaches it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
-    #[default]
-    T3Code,
+    Program(Maker),
     /// A standalone CLI or app outside T3 Code.
     Standalone {
         tool: String,
@@ -92,7 +91,33 @@ pub enum Source {
     },
 }
 
-/// One thread the way T3 Code keeps it. What does not apply is empty.
+/// The program an agent works in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Maker {
+    #[default]
+    T3,
+    Copilot,
+    OpenCode,
+    /// Sessions shown only on the AI island, independent of the pill.
+    Standalone,
+}
+impl Maker {
+    pub const ALL: [Maker; 4] = [Maker::T3, Maker::Copilot, Maker::OpenCode, Maker::Standalone];
+    pub fn name(self) -> &'static str {
+        self.apps().first().copied().unwrap_or("Other")
+    }
+    /// The apps that show its agents. OpenChamber lets OpenCode do the work.
+    pub fn apps(self) -> &'static [&'static str] {
+        match self {
+            Maker::T3 => &["T3 Code"],
+            Maker::Copilot => &["GitHub Copilot"],
+            Maker::OpenCode => &["OpenCode", "OpenChamber"],
+            Maker::Standalone => &[],
+        }
+    }
+}
+
+/// One thread the way its program keeps it. What does not apply is empty.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Row {
     pub id: String,
@@ -170,6 +195,8 @@ pub struct Agent {
     pub detail: String,
     pub run: String,
     pub phase: Phase,
+    /// Process ancestry for opening a session in its own terminal.
+    pub within: Vec<u32>,
     /// The client's read receipt. None when the client does not provide one.
     pub unread: Option<bool>,
     pub service: Service,
@@ -196,12 +223,18 @@ impl Agent {
         }
     }
 
+    pub fn by(&self) -> Maker {
+        match self.source {
+            Source::Program(by) => by,
+            Source::Standalone { .. } => Maker::Standalone,
+        }
+    }
     pub fn is_t3(&self) -> bool {
-        matches!(self.source, Source::T3Code)
+        self.by() == Maker::T3
     }
     pub fn source_name(&self) -> &str {
         match &self.source {
-            Source::T3Code => "T3 Code",
+            Source::Program(by) => by.name(),
             Source::Standalone { tool, .. } => tool.as_str(),
         }
     }
@@ -317,12 +350,13 @@ pub fn request_preview(payload_json: &str) -> String {
 }
 
 /// The threads the user has started. When a helper of one of them waits, the thread does.
-pub fn agents(rows: &[Row]) -> Vec<Agent> {
+pub fn agents(rows: &[Row], by: Maker) -> Vec<Agent> {
     let mut out: Vec<Agent> = rows
         .iter()
         .filter(|r| r.parent.is_empty())
         .map(|r| {
-            let service = Service::from_provider(&r.provider);
+            let provider = if by == Maker::OpenCode { by.name() } else { &r.provider };
+            let service = Service::from_provider(provider);
             let req = request_preview(&r.request_payload);
             let detail = if !req.is_empty() { req } else { short_preview(&r.preview) };
             Agent {
@@ -333,9 +367,10 @@ pub fn agents(rows: &[Row]) -> Vec<Agent> {
                 run: r.run.clone(),
                 phase: phase(r),
                 service,
-                provider: provider_label(&r.provider, service),
+                provider: provider_label(provider, service),
                 unread: None,
-                source: Source::T3Code,
+                source: Source::Program(by),
+                within: vec![],
                 updated_at: r.updated_at,
             }
         })
@@ -492,8 +527,23 @@ pub fn visible_for<'a>(agents: &'a [Agent], st: &ServiceStatus, now: i64) -> Vec
     list
 }
 
-/// What the user may want to hear about since the last look. A thread seen for the first time is no news:
-/// it has only been renamed or opened again.
+/// Where T3 Code works when that is not Windows itself, by its `desktop-settings.json`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wsl {
+    /// `None` is the one Windows takes when nobody says which.
+    pub distro: Option<String>,
+    /// Nothing runs on the side of Windows, what is there was left behind.
+    pub only: bool,
+}
+pub fn wsl(settings: &str) -> Option<Wsl> {
+    let v: Value = serde_json::from_str(settings).ok()?;
+    let on = |k: &str| v.get(k).and_then(Value::as_bool) == Some(true);
+    let distro = v.get("wslDistro").and_then(Value::as_str).filter(|d| !d.is_empty()).map(String::from);
+    on("wslBackendEnabled").then(|| Wsl { distro, only: on("wslOnly") })
+}
+
+/// What the user may want to hear about since the last look. That a thread seen for the first time is over is no news:
+/// it has only been renamed or opened again. That it waits for the user is.
 pub fn news<'a>(was: &[Agent], now: &'a [Agent]) -> Vec<&'a Agent> {
     now.iter()
         .filter(|a| {
@@ -786,6 +836,7 @@ pub fn codex_session(jsonl: &str, fallback_id: &str, mtime: i64, now: i64, pid: 
         service: Service::OpenAi,
         provider: Service::OpenAi.name().into(),
         unread: None,
+        within: vec![],
         source: Source::Standalone { tool, pid, codex: true },
         updated_at: updated,
     })
@@ -893,6 +944,7 @@ pub fn claude_session(jsonl: &str, fallback_id: &str, fallback_project: &str, mt
         service: Service::Claude,
         provider: Service::Claude.name().into(),
         unread: None,
+        within: vec![],
         source: Source::Standalone { tool: "Claude Code".into(), pid, codex: false },
         updated_at: updated,
     })
@@ -1004,6 +1056,7 @@ pub fn copilot_session(events_jsonl: &str, workspace_yaml: &str, fallback_id: &s
         service: Service::Copilot,
         provider: Service::Copilot.name().into(),
         unread: None,
+        within: vec![],
         source: Source::Standalone { tool: "Copilot CLI".into(), pid, codex: false },
         updated_at: updated,
     })
@@ -1086,6 +1139,7 @@ pub fn gemini_session(content: &str, fallback_id: &str, fallback_project: &str, 
         service: Service::Gemini,
         provider: Service::Gemini.name().into(),
         unread: None,
+        within: vec![],
         source: Source::Standalone { tool: "Gemini CLI".into(), pid, codex: false },
         updated_at: updated,
     })
@@ -1183,6 +1237,7 @@ pub fn vscode_chat_index(
             service,
             provider,
             unread: None,
+            within: vec![],
             source: Source::Standalone { tool: "VS Code".into(), pid: code_pid, codex: service == Service::OpenAi && scheme.contains("codex") && id_aliases.contains_key(uuid) },
             updated_at: updated,
         });
@@ -1273,6 +1328,7 @@ pub fn antigravity_agent(r: &AntigravityRow, now: i64, pid: u32, tool: &str) -> 
         service: Service::Gemini,
         provider: Service::Gemini.name().into(),
         unread: None,
+        within: vec![],
         source: Source::Standalone { tool: tool.to_string(), pid, codex: false },
         updated_at: r.updated_at,
     })
@@ -1295,7 +1351,7 @@ mod tests {
         Row { id: id.into(), title: format!("{id} "), run: "1".into(), status: status.into(), ..Default::default() }
     }
     fn one(r: Row) -> Phase {
-        agents(&[r])[0].phase
+        agents(&[r], Maker::T3)[0].phase
     }
     #[test]
     fn each_state_has_its_meaning() {
@@ -1320,22 +1376,33 @@ mod tests {
     #[test]
     fn a_helper_speaks_through_its_thread() {
         let asks = Row { parent: "b".into(), request: "command".into(), ..row("c", "running") };
-        let v = agents(&[row("a", "running"), Row { parent: "a".into(), ..row("b", "running") }, asks.clone()]);
+        let v = agents(&[row("a", "running"), Row { parent: "a".into(), ..row("b", "running") }, asks.clone()], Maker::T3);
         assert_eq!((v.len(), v[0].phase, v[0].title.as_str()), (1, Phase::Approval, "a"));
         // One that goes in circles.
-        assert!(agents(&[Row { parent: "c".into(), ..row("b", "running") }, asks]).is_empty());
+        assert!(agents(&[Row { parent: "c".into(), ..row("b", "running") }, asks], Maker::T3).is_empty());
+    }
+    #[test]
+    fn it_can_work_in_a_distribution() {
+        let of = |distro: Option<&str>, only| Some(Wsl { distro: distro.map(String::from), only });
+        assert_eq!(wsl(r#"{"wslBackendEnabled":true,"wslDistro":"Ubuntu","wslOnly":true}"#), of(Some("Ubuntu"), true));
+        assert_eq!(wsl(r#"{"wslBackendEnabled":true,"wslDistro":null}"#), of(None, false));
+        // T3 Code stays on Windows unless the first of the two is on as well.
+        for off in [r#"{"wslBackendEnabled":false,"wslDistro":"Ubuntu","wslOnly":true}"#, r#"{"wslOnly":true}"#, "{}", "[]", "", r#"{"wslBackendEnabled":"true"}"#] {
+            assert_eq!(wsl(off), None, "{off}");
+        }
     }
     #[test]
     fn only_changes_are_news() {
-        let v = |s: &str, run: &str| agents(&[Row { run: run.into(), ..row("a", s) }]);
+        let v = |s: &str, run: &str| agents(&[Row { run: run.into(), ..row("a", s) }], Maker::T3);
         let phases = |was: &[Agent], now: &[Agent]| news(was, now).iter().map(|a| a.phase).collect::<Vec<_>>();
         assert_eq!(phases(&v("running", "1"), &v("completed", "1")), [Phase::Done]);
         assert_eq!(phases(&v("completed", "1"), &v("completed", "2")), [Phase::Done], "it was over before the next look");
         assert_eq!(phases(&v("completed", "1"), &v("completed", "1")), []);
         assert_eq!(phases(&[], &v("completed", "1")), []);
         assert_eq!(phases(&v("running", "1"), &v("interrupted", "1")), []);
-        let asks = agents(&[Row { request: "user_input".into(), ..row("a", "running") }]);
+        let asks = agents(&[Row { request: "user_input".into(), ..row("a", "running") }], Maker::T3);
         assert_eq!(phases(&v("running", "1"), &asks), [Phase::Question]);
+        assert_eq!(phases(&[], &asks), [Phase::Question], "it began and asked between two looks");
         assert_eq!(phases(&asks, &asks), []);
         assert!(!Phase::Done.wanted(Agents::Needed) && Phase::Done.wanted(Agents::All) && !Phase::Question.wanted(Agents::Off));
     }
@@ -1364,14 +1431,17 @@ mod tests {
     #[test]
     fn summary_always_lists_four_services_and_respects_recency() {
         let now = 100_000;
-        let list = agents(&[
-            Row { provider: "claudeAgent".into(), updated_at: now - 10, ..row("c1", "running") },
-            Row { provider: "claudeAgent".into(), request: "user_input".into(), updated_at: now - 5, ..row("c2", "running") },
-            Row { provider: "codex".into(), updated_at: now - 60, ..row("o1", "failed") },
-            Row { provider: "antigravity".into(), updated_at: now - 4000, ..row("g1", "failed") },
-            Row { provider: "copilot".into(), updated_at: now - 120, ..row("p1", "completed") },
-            Row { provider: "cursor".into(), updated_at: now - 5, ..row("u1", "running") },
-        ]);
+        let list = agents(
+            &[
+                Row { provider: "claudeAgent".into(), updated_at: now - 10, ..row("c1", "running") },
+                Row { provider: "claudeAgent".into(), request: "user_input".into(), updated_at: now - 5, ..row("c2", "running") },
+                Row { provider: "codex".into(), updated_at: now - 60, ..row("o1", "failed") },
+                Row { provider: "antigravity".into(), updated_at: now - 4000, ..row("g1", "failed") },
+                Row { provider: "copilot".into(), updated_at: now - 120, ..row("p1", "completed") },
+                Row { provider: "cursor".into(), updated_at: now - 5, ..row("u1", "running") },
+            ],
+            Maker::T3,
+        );
         let sum = summary(&list, now);
         assert_eq!(sum.len(), 5);
         assert_eq!((sum[0].service, sum[0].phase, sum[0].working, sum[0].waiting), (Service::Claude, Phase::Question, 1, 1));
@@ -1520,7 +1590,7 @@ mod tests {
         let gm = gemini_session(gemini_log, "f", "demo", now - 3, now, 321).unwrap();
         assert_eq!((gm.service, gm.phase, gm.project.as_str(), gm.title.as_str()), (Service::Gemini, Phase::Working, "demo", "Explain Rust lifetimes"));
 
-        let t3 = agents(&[Row { provider: "claudeAgent".into(), session_id: "cl-1".into(), ..row("t3-1", "running") }]);
+        let t3 = agents(&[Row { provider: "claudeAgent".into(), session_id: "cl-1".into(), ..row("t3-1", "running") }], Maker::T3);
         let merged = merge(t3, vec![cl, c], &HashSet::from(["cl-1".into()]));
         assert_eq!(merged.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["t3-1", "s2"]);
     }
@@ -1529,13 +1599,16 @@ mod tests {
         assert_eq!(short_preview("## Done\n**Fixed** `bar.rs` layout cleanly.\n"), "Done Fixed bar.rs layout cleanly.");
         assert_eq!(request_preview(r#"{"questions":[{"question":"Deploy to staging now?"}]}"#), "Deploy to staging now?");
         assert_eq!(request_preview(r#"{"command":"cargo test --workspace"}"#), "cargo test --workspace");
-        let list = agents(&[Row {
-            provider: "claudeAgent".into(),
-            request: "user_input".into(),
-            request_payload: r#"{"question":"Keep the sidebar compact?"}"#.into(),
-            preview: "Earlier reply".into(),
-            ..row("q1", "running")
-        }]);
+        let list = agents(
+            &[Row {
+                provider: "claudeAgent".into(),
+                request: "user_input".into(),
+                request_payload: r#"{"question":"Keep the sidebar compact?"}"#.into(),
+                preview: "Earlier reply".into(),
+                ..row("q1", "running")
+            }],
+            Maker::T3,
+        );
         assert_eq!(list[0].detail, "Keep the sidebar compact?");
     }
     #[test]
