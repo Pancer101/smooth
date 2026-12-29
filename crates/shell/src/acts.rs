@@ -800,6 +800,12 @@ impl App {
                 self.close(false);
                 smooth_platform::batteries::open_settings(kind, container);
             }
+            Act::ToggleSettingsGroup(group) => {
+                if group.enabled(&self.st.cfg) {
+                    self.st.settings_groups.toggle(group, Instant::now(), self.motion);
+                    self.advance_settings_groups();
+                }
+            }
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());
