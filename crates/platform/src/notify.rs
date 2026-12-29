@@ -1,4 +1,6 @@
 //! Notifications that other apps show.
+pub mod telegram;
+
 use crate::sqlite::Db;
 use crate::Post;
 use smooth_core::looks::Looks;
@@ -15,7 +17,8 @@ use windows::UI::Notifications::*;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Note {
-    pub id: u32,
+    /// Windows owns 32-bit ids. Higher ids belong only to Smooth.
+    pub id: u64,
     pub app: String,
     pub aumid: String,
     pub title: String,
@@ -26,12 +29,17 @@ pub struct Note {
     /// Where a click leads, when the notification says so itself.
     pub link: Option<String>,
 }
+impl Note {
+    pub fn local(&self) -> bool {
+        self.id > u32::MAX as u64
+    }
+}
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// Windows does not let us read them.
     Denied,
     /// Everything there is, and which of it is new.
-    All(Vec<Note>, Vec<u32>),
+    All(Vec<Note>, Vec<u64>),
 }
 #[derive(Clone, Copy, Debug)]
 pub enum Cmd {
@@ -70,7 +78,7 @@ fn read(ids: &[u32], known: &[Note]) -> Option<Vec<Note>> {
         let mut lines = lines(&xml);
         let title = if lines.is_empty() { String::new() } else { lines.remove(0) };
         out.push(Note {
-            id: *id,
+            id: u64::from(*id),
             app: known.iter().find(|n| n.aumid == sender).map_or_else(|| crate::apps::sender_name(&sender), |n| n.app.clone()),
             aumid: sender,
             title,
@@ -97,7 +105,7 @@ fn ask(n: &UserNotification) -> Result<Note> {
     }
     let title = if lines.is_empty() { String::new() } else { lines.remove(0) };
     Ok(Note {
-        id: n.Id()?,
+        id: n.Id()?.into(),
         app: info.as_ref().and_then(|i| i.DisplayInfo().ok()?.DisplayName().ok()).map(|s| s.to_string()).unwrap_or_default(),
         aumid: info.and_then(|i| i.AppUserModelId().ok()).map(|s| s.to_string()).unwrap_or_default(),
         title,
@@ -131,7 +139,7 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
         let mut last: Vec<Note> = vec![];
         // What there was at the last look, words or not.
         let (mut looked, mut late): (Vec<u32>, u32) = (vec![], 0);
-        let mut seen: Option<HashSet<u32>> = None;
+        let mut seen: Option<HashSet<u64>> = None;
         // The ones the user removed or cleared, kept out until Windows stops listing them.
         let mut gone: HashSet<u32> = HashSet::new();
         // Still to be done, if the look right after it fails.
@@ -194,9 +202,9 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
             forced = false;
             now.retain(|n| !n.title.is_empty() || !n.body.is_empty());
             // Leave out the ones the user got rid of, so a closed panel stays cleared.
-            now.retain(|n| !gone.contains(&n.id));
+            now.retain(|n| !gone.contains(&(n.id as u32)));
             now.sort_by_key(|n| std::cmp::Reverse(n.at));
-            let ids: HashSet<u32> = now.iter().map(|n| n.id).collect();
+            let ids: HashSet<u64> = now.iter().map(|n| n.id).collect();
             // What was there before we started is not news.
             let new = seen.as_ref().map_or(vec![], |s| ids.difference(s).copied().collect());
             seen = Some(ids);

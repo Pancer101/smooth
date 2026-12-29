@@ -212,7 +212,7 @@ impl App {
                 }
             }
             Act::NoteOpen(id) => {
-                let note = self.st.notes.iter().find(|n| n.id == id).or(self.st.toast.as_ref().map(|t| &t.note)).cloned();
+                let note = self.st.notification(id).cloned();
                 self.dismiss(id);
                 match note {
                     Some(notify::Note { link: Some(l), .. }) => self.act(Act::Url(l), at),
@@ -223,6 +223,9 @@ impl App {
             Act::NoteDismiss(id) => self.dismiss(id),
             Act::NotesClear => {
                 self.to.notes(notify::Cmd::Clear);
+                if let Some(reader) = &mut self.to.telegram {
+                    reader.clear();
+                }
                 self.st.notes.clear();
                 self.st.toast = None;
                 self.dirty |= topic::NOTES;
@@ -483,11 +486,14 @@ impl App {
             self.close(true);
         }
     }
-    fn dismiss(&mut self, id: u32) {
-        if id != 0 {
-            self.to.notes(notify::Cmd::Remove(id));
-            self.st.notes.retain(|n| n.id != id);
+    fn dismiss(&mut self, id: u64) {
+        if id == 0 {
+            return;
         }
+        if let Ok(windows_id) = u32::try_from(id) {
+            self.to.notes(notify::Cmd::Remove(windows_id));
+        }
+        self.st.notes.retain(|n| n.id != id);
         if self.st.toast.as_ref().is_some_and(|t| t.note.id == id) {
             self.st.toast = None;
         }

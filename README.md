@@ -169,6 +169,18 @@ your computer and from the status line of Claude Code, which you can connect and
 signs in anywhere for them. The pictures of people in notifications come from the list of notifications Windows keeps, which
 is only read while the home panel, the pill or login codes need it.
 
+### Telegram Desktop
+
+If Telegram uses Windows notifications, Smooth already receives them through Windows.
+For Telegram's own pop-ups, turn on **Settings → Notifications → Telegram Desktop** in Smooth.
+The visible preview appears in the notification list (Win+N) and follows your pill, island and Do not disturb settings.
+Clicking a preview opens Telegram. Its original pop-up stays available for replies.
+
+This option is off by default. Windows recognizes the text of the individual pop-up locally.
+Recognition can make mistakes. If no text is readable, Smooth shows “New message”.
+Smooth keeps up to 32 previews in memory until you dismiss them, disable the option or quit.
+It does not read chat history or offer login codes from recognized text.
+
 ## Limits from anywhere
 
 *Settings → AI limits → Something else* takes the path of a JSON file or an `https://` address. Whatever can write this
