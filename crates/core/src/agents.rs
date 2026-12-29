@@ -580,15 +580,17 @@ pub fn short_title(text: &str) -> String {
     out
 }
 
-/// Extract the trailing UUID from a Codex rollout stem (`rollout-YYYY-MM-DDTHH-MM-SS-<uuid>`).
-fn codex_fallback_id(stem: &str) -> &str {
-    if stem.starts_with("rollout-") && stem.len() > 36 {
-        let tail = &stem[stem.len() - 36..];
-        if tail.bytes().filter(|&b| b == b'-').count() == 4 {
-            return tail;
-        }
-    }
-    stem
+/// A resumed Desktop rollout can append a second UUID after an underscore.
+/// Only the first UUID identifies the conversation, including in deep links.
+pub fn codex_rollout_id(stem: &str) -> Option<&str> {
+    let stem = stem.strip_prefix("rollout-")?;
+    let base = match stem.split_once('_') {
+        Some((base, suffix)) if crate::toast::valid_thread_id(suffix) => base,
+        Some(_) => return None,
+        None => stem,
+    };
+    let tail = base.get(base.len().checked_sub(37)?..)?.strip_prefix('-')?;
+    crate::toast::valid_thread_id(tail).then_some(tail)
 }
 
 /// Rollout tails can miss the first message. Prefer the latest name for this exact id,
@@ -696,7 +698,7 @@ fn quiet_limit(phase: Phase, pid: u32, closed: i64) -> i64 {
 /// Read live status from a Codex CLI / VS Code session rollout `.jsonl`.
 /// Returns `None` for sessions originated by T3 Code (already tracked via SQLite).
 pub fn codex_session(jsonl: &str, fallback_id: &str, mtime: i64, now: i64, pid: u32) -> Option<Agent> {
-    let mut id = codex_fallback_id(fallback_id).to_string();
+    let mut id = codex_rollout_id(fallback_id).unwrap_or(fallback_id).to_string();
     let mut project = String::new();
     let mut title = String::new();
     let mut tool = "Codex".to_string();
@@ -1507,6 +1509,17 @@ mod tests {
         );
         assert_eq!(rows[0].title, "New title");
         assert_eq!(rows[1].title, fallback);
+    }
+
+    #[test]
+    fn resumed_codex_rollouts_link_to_the_conversation_even_without_a_header() {
+        let id = "12345678-2222-3333-4444-000000000001";
+        let stem = format!("rollout-2026-12-29T12-00-00-{id}_12345678-2222-3333-4444-000000000002");
+        let a = codex_session(r#"{"type":"event_msg","payload":{"type":"task_started"}}"#, &stem, 100, 101, 42).unwrap();
+        assert_eq!(a.id, id);
+        assert_eq!(crate::toast::codex_url(&a.id), Some(format!("codex://threads/{id}")));
+        assert_eq!(codex_rollout_id(&format!("{stem}_invalid")), None);
+        assert_eq!(codex_rollout_id("rollout-Ж12345678-2222-3333-4444-000000000001"), None);
     }
 
     #[test]

@@ -396,6 +396,7 @@ const CODEX_THREADS: &CStr = c"
       AND (t.updated_at >= ?1 OR r.first_unread_turn IS NOT NULL)
     ORDER BY t.updated_at DESC";
 const CODEX_TURN: &CStr = c"SELECT status, started_at FROM thread_turns WHERE thread_id = ?1 ORDER BY rollout_ordinal DESC LIMIT 1";
+const CODEX_CURSOR: &CStr = c"SELECT next_rollout_byte_offset FROM thread_history_projection_state WHERE thread_id = ?1";
 
 // An async question can scroll out of the rollout tail while other tools keep
 // running. Only a later user message in the same turn answers it.
@@ -416,10 +417,29 @@ fn indexed_rollout(root: &Path, id: &str, path: &str) -> Option<PathBuf> {
         }
     }
     let name = parts.next()?.as_os_str().to_str()?;
-    if parts.next().is_some() || !name.starts_with("rollout-") || !name.ends_with(&format!("-{id}.jsonl")) || name.contains(':') {
+    let stem = name.strip_suffix(".jsonl")?;
+    if parts.next().is_some() || !stem.starts_with("rollout-") || stem.contains(':') {
+        return None;
+    }
+    if stem.contains('_') {
+        if agents::codex_rollout_id(stem)? != id {
+            return None;
+        }
+    } else if !stem.ends_with(&format!("-{id}")) {
         return None;
     }
     Some(root.join(relative))
+}
+
+/// After a resume the history may still describe the previous file's last
+/// (often interrupted) turn. Only trust it when it has reached this file.
+fn resumed_without_history(file: &Path, id: &str, history: Option<&Db>) -> bool {
+    if !file.file_stem().is_some_and(|s| s.to_string_lossy().contains('_')) {
+        return false;
+    }
+    let Ok(meta) = file.metadata() else { return false };
+    let cursor = history.and_then(|db| db.rows_text(CODEX_CURSOR, id)?.pop()?.pop()?.parse::<u64>().ok());
+    cursor != Some(meta.len())
 }
 
 fn recent_codex(root: &Path, cutoff: i64) -> Vec<(i64, PathBuf)> {
@@ -459,8 +479,13 @@ fn codex_rollout(path: &Path, fallback_id: &str, updated: i64, ts: i64, pid: u32
 
 fn desktop_codex(root: &Path, cutoff: i64, ts: i64, pid: u32, skip: &HashSet<String>) -> Option<Vec<Agent>> {
     let home = root.parent()?;
-    let threads = Db::open(&home.join("state_5.sqlite"))?.rows(CODEX_THREADS, cutoff)?;
+    let state = Db::open(&home.join("state_5.sqlite"))?;
     let history = Db::open(&home.join("thread_history_1.sqlite"));
+    desktop_threads(root, &state, history.as_ref(), cutoff, ts, pid, skip)
+}
+
+fn desktop_threads(root: &Path, state: &Db, history: Option<&Db>, cutoff: i64, ts: i64, pid: u32, skip: &HashSet<String>) -> Option<Vec<Agent>> {
+    let threads = state.rows(CODEX_THREADS, cutoff)?;
     let reviews = std::cell::OnceCell::new();
     let mut list = Vec::new();
     for row in threads {
@@ -476,7 +501,9 @@ fn desktop_codex(root: &Path, cutoff: i64, ts: i64, pid: u32, skip: &HashSet<Str
         };
         // Paginated chats can lack a local rollout. Check the last turn, since
         // an older unread response can coexist with a new run in the same chat.
-        let turn = history.as_ref().and_then(|db| db.rows_text(CODEX_TURN, id)?.pop());
+        let file = indexed_rollout(root, id, path);
+        let resumed = file.as_deref().is_some_and(|path| resumed_without_history(path, id, history));
+        let turn = history.filter(|_| !resumed).and_then(|db| db.rows_text(CODEX_TURN, id)?.pop());
         let (status, start) = match turn.as_deref() {
             Some([status, start]) => (Some(status.as_str()), start.parse::<i64>().ok()),
             _ => (None, None),
@@ -488,7 +515,7 @@ fn desktop_codex(root: &Path, cutoff: i64, ts: i64, pid: u32, skip: &HashSet<Str
                 if let Some((_, phase)) = prompts.get(id).filter(|(at, _)| start.is_some_and(|s| *at >= s)) {
                     Some(*phase)
                 } else {
-                    let last = history.as_ref().and_then(|db| db.rows_text(CODEX_INPUT, id)?.pop()?.pop());
+                    let last = history.and_then(|db| db.rows_text(CODEX_INPUT, id)?.pop()?.pop());
                     (last.as_deref() == Some("agentMessage")).then_some(Phase::Question)
                 }
             }
@@ -511,10 +538,24 @@ fn desktop_codex(root: &Path, cutoff: i64, ts: i64, pid: u32, skip: &HashSet<Str
             });
             continue;
         }
-        let Some(file) = indexed_rollout(root, id, path) else { continue };
+        let Some(file) = file else { continue };
         let Some(mut agent) = codex_rollout(&file, id, updated_at, ts, pid) else { continue };
         if &agent.id != id {
             continue;
+        }
+        if resumed {
+            if !title.is_empty() {
+                agent.title = agents::short_title(title);
+            }
+            if agent.phase.active() && pid != 0 && updated_at >= cutoff {
+                if let Some((at, phase)) = reviews.get_or_init(|| reviews::pending(cutoff, ts)).get(id) {
+                    // A request from a previous turn may still be in the Desktop log.
+                    let since = state.rows_text(c"SELECT recency_at FROM threads WHERE id = ?1", id).and_then(|mut rows| rows.pop()?.pop()?.parse::<i64>().ok());
+                    if since.is_none_or(|t| *at >= t) {
+                        agent.phase = *phase;
+                    }
+                }
+            }
         }
         // The rollout may still end with the previous result or an old prompt.
         agent.phase = match (status, agent.phase) {
@@ -529,6 +570,50 @@ fn desktop_codex(root: &Path, cutoff: i64, ts: i64, pid: u32, skip: &HashSet<Str
         list.push(agent);
     }
     Some(list)
+}
+
+#[test]
+fn resumed_codex_uses_the_current_rollout_until_history_catches_up() {
+    use std::fs;
+    let id = "12345678-2222-3333-4444-000000000001";
+    let extra = "12345678-2222-3333-4444-000000000002";
+    let root = std::env::temp_dir().join(format!("smooth-resumed-{}", std::process::id()));
+    let dir = root.join(r"2026\12\29");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("rollout-2026-12-29T12-00-00-{id}_{extra}.jsonl"));
+    let name = path.to_str().unwrap();
+    assert_eq!(indexed_rollout(&root, id, name).as_ref(), Some(&path));
+    assert!(indexed_rollout(&root, extra, name).is_none());
+    assert!(indexed_rollout(&root, id, &name.replace(extra, "invalid")).is_none());
+    assert!(indexed_rollout(&root, id, &name.replace("2026\\12", "2026\\..")).is_none());
+    let db = Db::open(Path::new(":memory:")).unwrap();
+    for sql in [
+        c"CREATE TEMP TABLE threads(id, rollout_path, updated_at, title, cwd, archived, thread_source)",
+        c"CREATE TEMP TABLE thread_read_receipts(thread_id, first_unread_turn)",
+        c"CREATE TEMP TABLE thread_turns(thread_id, status, started_at, rollout_ordinal)",
+        c"CREATE TEMP TABLE thread_history_projection_state(thread_id, next_rollout_byte_offset)",
+    ] {
+        db.rows(sql, 0).unwrap();
+    }
+    db.rows_text(c"INSERT INTO threads VALUES('12345678-2222-3333-4444-000000000001', ?1, 100, 'Resume', '', 0, 'user')", name).unwrap();
+    db.rows_text(c"INSERT INTO thread_read_receipts VALUES(?1, 'new')", id).unwrap();
+    db.rows_text(c"INSERT INTO thread_turns VALUES(?1, 'interrupted', 10, 1)", id).unwrap();
+    db.rows_text(c"INSERT INTO thread_history_projection_state VALUES(?1, 12)", id).unwrap();
+    let scan = || desktop_threads(&root, &db, Some(&db), 1, 101, 0, &HashSet::new()).unwrap();
+    for (event, phase) in [("task_started", Phase::Working), ("request_user_input", Phase::Question), ("exec_approval_request", Phase::Approval), ("task_complete", Phase::Done)] {
+        fs::write(&path, format!(r#"{{"type":"event_msg","payload":{{"type":"{event}"}}}}"#)).unwrap();
+        let rows = scan();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].id.as_str(), rows[0].phase, rows[0].unread_completion()), (id, phase, phase == Phase::Done));
+    }
+    db.rows(c"UPDATE thread_history_projection_state SET next_rollout_byte_offset = ?1", path.metadata().unwrap().len() as i64).unwrap();
+    assert_eq!(scan()[0].phase, Phase::Idle);
+    fs::write(&path, "{\"type\":\"session_meta\",\"payload\":{\"id\":\"other\"}}\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}").unwrap();
+    assert!(scan().is_empty());
+    fs::remove_file(path).unwrap();
+    for d in dir.ancestors().take(4) {
+        fs::remove_dir(d).unwrap();
+    }
 }
 
 #[test]

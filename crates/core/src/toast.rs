@@ -87,7 +87,7 @@ fn end_of_tag(s: &str) -> Option<usize> {
 
 pub const CODEX_APP: &str = "OpenAI.Codex_2p2nqsd0c76g0!App";
 
-fn valid_thread_id(id: &str) -> bool {
+pub(crate) fn valid_thread_id(id: &str) -> bool {
     id.len() == 36 && id.bytes().enumerate().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == b'-' } else { c.is_ascii_hexdigit() })
 }
 
