@@ -1,7 +1,7 @@
 //! The XAML slider accepts RangeValue.SetValue but only commits a pointer
-//! gesture. Recheck the song and the actual hit target after restoring the
-//! frame. The position we report comes from the player's clock.
-use super::{Reader, Track, APP};
+//! gesture. Find the slider in the background and request focus only if the
+//! click is obstructed. The position we report comes from the player's clock.
+use super::{Inbox, Reader, Track, APP};
 use crate::{util, wins};
 use smooth_core::media::{same_seek_point, seek_progress, SeekProgress};
 use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
@@ -47,6 +47,7 @@ fn frame(core: HWND) -> Option<HWND> {
 pub(super) struct Ready {
     key: u64,
     player: HWND,
+    origin: HWND,
     mask: mask::Mask,
     until: Instant,
 }
@@ -55,11 +56,12 @@ impl Ready {
     pub(super) fn start(core: HWND, key: u64) -> Option<Self> {
         let player = frame(core)?;
         unsafe {
-            if !IsIconic(player).as_bool() || wins::pid(GetForegroundWindow()) != std::process::id() {
+            let origin = GetForegroundWindow();
+            if !IsIconic(player).as_bool() || wins::pid(origin) != std::process::id() {
                 return None;
             }
             let mask = mask::Mask::prepare(player, true).ok()??;
-            Some(Self { key, player, mask, until: Instant::now() + Duration::from_secs(1) })
+            Some(Self { key, player, origin, mask, until: Instant::now() + Duration::from_secs(1) })
         }
     }
 
@@ -71,12 +73,13 @@ impl Ready {
 struct Focus {
     player: HWND,
     previous: HWND,
+    expected: HWND,
     mask: Option<mask::Mask>,
     lowered: bool,
 }
 
 impl Focus {
-    fn borrow(player: HWND, ready: Option<Ready>) -> Option<Self> {
+    fn prepare(player: HWND, ready: Option<Ready>) -> Option<Self> {
         unsafe {
             let previous = GetForegroundWindow();
             if previous.is_invalid() {
@@ -84,18 +87,42 @@ impl Focus {
             }
             let minimized = IsIconic(player).as_bool();
             let mask = match ready {
-                Some(r) if r.player == player => Some(r.mask),
+                Some(r) if r.player == player && r.origin == previous => Some(r.mask),
                 Some(_) => return None,
                 None => mask::Mask::prepare(player, minimized).ok()?,
             };
             if IsIconic(player).as_bool() || mask.as_ref().is_some_and(|m| !m.hidden()) {
                 return None;
             }
-            RETURN_TO.store(util::id(previous), Relaxed);
-            if previous != player && GetForegroundWindow() == previous {
-                let _ = SetForegroundWindow(player);
+            Some(Self { player, previous, expected: previous, mask, lowered: false })
+        }
+    }
+
+    // A real click can itself activate the frame. Only ask Windows to
+    // activate it ahead of the click if the slider is still covered.
+    fn ready_to_click(&mut self, core: HWND, point: POINT) -> Option<bool> {
+        unsafe {
+            if GetForegroundWindow() != self.expected || self.mask.as_ref().is_some_and(|mask| !mask.expose(point)) {
+                return None;
             }
-            Some(Self { player, previous, mask, lowered: false })
+            self.uncover(point);
+            if WindowFromPoint(point) == core {
+                return Some(true);
+            }
+            if self.expected != self.player {
+                // Keep the frame fully clipped during activation. Recheck
+                // the song and slider on the next pass before any input.
+                if let Some(mask) = &self.mask {
+                    mask.hide().ok()?;
+                }
+                if GetForegroundWindow() != self.previous {
+                    return None;
+                }
+                RETURN_TO.store(util::id(self.previous), Relaxed);
+                self.expected = self.player;
+                let _ = SetForegroundWindow(self.player);
+            }
+            Some(false)
         }
     }
 
@@ -131,7 +158,7 @@ impl Drop for Focus {
                 self.reorder(HWND_TOPMOST);
             }
             // Don't take the keyboard back from a third app the user switched to.
-            if GetForegroundWindow() == self.player && self.previous != self.player {
+            if returning_to(util::id(self.previous)) && GetForegroundWindow() == self.player && self.previous != self.player {
                 let _ = SetForegroundWindow(self.previous);
             }
             drop(self.mask.take());
@@ -155,6 +182,12 @@ pub(super) struct Pending {
 }
 
 impl Pending {
+    // The CoreWindow can detach between two samples as the frame minimises.
+    // A missing clock is neither a failed seek nor permission to click again.
+    pub(super) fn awaiting_sample(&self, key: u64, now: Instant) -> bool {
+        self.key == key && now < self.until
+    }
+
     fn waiting_for_clock(&mut self, position: f64, elapsed: f64, now: Instant) -> bool {
         let progress = seek_progress(self.duration, self.target, self.before, position, elapsed);
         // After consecutive clicks the clock may still report the first
@@ -163,7 +196,7 @@ impl Pending {
         progress != SeekProgress::Reached && now < self.until
     }
 
-    pub(super) fn check(mut self, reader: &Reader, core: HWND, track: &Track) -> Option<Self> {
+    pub(super) fn check(mut self, reader: &Reader, core: HWND, track: &Track, inbox: &mut Inbox) -> Option<Self> {
         if track.key != self.key || track.duration != self.duration {
             return None;
         }
@@ -171,28 +204,28 @@ impl Pending {
         if self.waiting_for_clock(track.position, elapsed, Instant::now()) {
             return Some(self);
         }
-        if !self.can_retry || self.input.is_none() || last_input() != self.input || unsafe { GetForegroundWindow() } != self.origin {
+        if !self.can_retry || self.input.is_none() || last_input() != self.input || unsafe { GetForegroundWindow() } != self.origin || inbox.seek_replaced(track.key) {
             return None;
         }
-        reader.seek(core, track, self.target, true, None)
+        reader.seek(core, track, self.target, true, None, inbox)
     }
 }
 
 impl Reader {
-    pub(super) fn seek(&self, core: HWND, track: &Track, position: f64, retry: bool, ready: Option<Ready>) -> Option<Pending> {
+    pub(super) fn seek(&self, core: HWND, track: &Track, position: f64, retry: bool, ready: Option<Ready>, inbox: &mut Inbox) -> Option<Pending> {
         let player = frame(core)?;
-        let mut focus = Focus::borrow(player, ready)?;
+        let mut focus = Focus::prepare(player, ready)?;
         let fraction = (position / track.duration).clamp(0.0, 1.0);
         let started = Instant::now();
         let deadline = started + Duration::from_millis(950);
         let mut first = true;
-        while Instant::now() < deadline {
+        while Instant::now() < deadline && !inbox.seek_replaced(track.key) {
             if !first {
                 sleep(Duration::from_millis(8));
             }
             first = false;
             let front = unsafe { GetForegroundWindow() };
-            if front != player {
+            if front != focus.expected {
                 if !front.is_invalid() && front != focus.previous {
                     return None;
                 }
@@ -201,7 +234,7 @@ impl Reader {
             if unsafe { GetAncestor(core, GA_ROOT) } != player {
                 continue;
             }
-            let Some(strip) = self.read(core, &track.title, &track.artist) else { continue };
+            let Some(strip) = self.strip.read(core, &track.title, &track.artist) else { continue };
             let Some((slider, range)) = strip.slider else { continue };
             if strip.time.map(|(_, total)| total) != Some(track.duration) {
                 return None;
@@ -216,15 +249,11 @@ impl Reader {
                 // Allow for half the thumb on either end of the XAML rail.
                 let inset = (8 * windows::Win32::UI::HiDpi::GetDpiForWindow(core) / 96) as i32;
                 let point = POINT { x: r.left + inset + ((width - 2 * inset) as f64 * fraction).round() as i32, y: r.top + height / 2 };
-                if focus.mask.as_ref().is_some_and(|mask| !mask.expose(point)) {
-                    return None;
-                }
-                focus.uncover(point);
-                if WindowFromPoint(point) != core {
+                if inbox.seek_replaced(track.key) || !focus.ready_to_click(core, point)? {
                     continue;
                 }
-                let Ok(hit) = self.ui.ElementFromPoint(point) else { continue };
-                if !self.ui.CompareElements(&slider, &hit).is_ok_and(|same| same.as_bool()) {
+                let Ok(hit) = self.strip.ui.ElementFromPoint(point) else { continue };
+                if !self.strip.ui.CompareElements(&slider, &hit).is_ok_and(|same| same.as_bool()) {
                     continue;
                 }
                 // The rail grows on hover. Its height can change without
@@ -236,11 +265,13 @@ impl Reader {
                 // The time label belongs to a separate XAML popup. Keep the
                 // guard armed until the player has returned focus.
                 _tip = mask::SliderTip::arm(core);
-                if !click(core, player, point) {
+                RETURN_TO.store(util::id(focus.previous), Relaxed);
+                if inbox.seek_replaced(track.key) || !click(core, focus.expected, point) {
                     return None;
                 }
-                // The thumb acknowledges delivery. Only the player's clock
-                // can confirm the seek, after we've given back focus.
+                // SendInput only queues the gesture. Minimising before XAML
+                // consumes it can lose even the first click. As soon as the
+                // thumb responds, return focus and check the clock separately.
                 let release = Instant::now() + Duration::from_millis(160);
                 while Instant::now() < release {
                     sleep(Duration::from_millis(8));
@@ -272,7 +303,7 @@ fn last_input() -> Option<u32> {
     unsafe { GetLastInputInfo(&mut info).as_bool().then_some(info.dwTime) }
 }
 
-fn click(core: HWND, player: HWND, point: POINT) -> bool {
+fn click(core: HWND, expected: HWND, point: POINT) -> bool {
     unsafe {
         let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
         let (w, h) = (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
@@ -288,7 +319,7 @@ fn click(core: HWND, player: HWND, point: POINT) -> bool {
         // Anchor both button events to the target, even when the user has
         // already moved away from the card. Keep restoration in the same batch.
         let input = [at(point, MOUSE_EVENT_FLAGS(0)), at(point, MOUSEEVENTF_LEFTDOWN), at(point, MOUSEEVENTF_LEFTUP), at(old, MOUSE_EVENT_FLAGS(0))];
-        GetForegroundWindow() == player && WindowFromPoint(point) == core && SendInput(&input, size_of::<INPUT>() as i32) == input.len() as u32
+        GetForegroundWindow() == expected && WindowFromPoint(point) == core && SendInput(&input, size_of::<INPUT>() as i32) == input.len() as u32
     }
 }
 
@@ -298,6 +329,15 @@ mod tests {
 
     fn pending(now: Instant) -> Pending {
         Pending { key: 1, duration: 172., before: 45., started: now, target: 50., until: now + Duration::from_millis(1100), can_retry: true, origin: HWND::default(), input: Some(1) }
+    }
+
+    #[test]
+    fn a_missing_clock_only_holds_the_current_tracks_preview_until_the_deadline() {
+        let now = Instant::now();
+        let seek = pending(now);
+        assert!(seek.awaiting_sample(1, now + Duration::from_millis(120)));
+        assert!(!seek.awaiting_sample(2, now));
+        assert!(!seek.awaiting_sample(1, seek.until));
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! What is playing, from whichever app plays it.
 use crate::image::{self, Pixels};
 use crate::Post;
-use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::collections::VecDeque;
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::*;
@@ -258,10 +259,54 @@ fn read(s: &Session, song: &(String, String, Option<Arc<Pixels>>), sources: usiz
     Ok(track)
 }
 
+// A seek may be waiting for a window to attach while the user clicks again.
+// Look ahead without consuming unrelated commands or reordering notifications.
+struct Inbox {
+    rx: Receiver<Cmd>,
+    queued: VecDeque<Cmd>,
+}
+
+impl Inbox {
+    fn seek_replaced(&mut self, key: u64) -> bool {
+        self.queued.extend(self.rx.try_iter());
+        self.queued.iter().any(|cmd| match *cmd {
+            Cmd::PrepareSeek(k) | Cmd::Seek(k, _) => k == key,
+            Cmd::Panel(false) | Cmd::Next | Cmd::Prev | Cmd::Other => true,
+            _ => false,
+        })
+    }
+
+    fn next(&mut self, poll: Option<Duration>) -> Option<Cmd> {
+        loop {
+            let mut cmd = match (self.queued.pop_front(), poll) {
+                (Some(cmd), _) => cmd,
+                (None, None) => self.rx.recv().ok()?,
+                (None, Some(delay)) => match self.rx.recv_timeout(delay) {
+                    Ok(cmd) => cmd,
+                    Err(RecvTimeoutError::Timeout) => Cmd::Changed,
+                    Err(RecvTimeoutError::Disconnected) => return None,
+                },
+            };
+            // Players announce every change several times over.
+            while cmd == Cmd::Changed {
+                let Some(next) = self.queued.pop_front().or_else(|| self.rx.try_recv().ok()) else { break };
+                cmd = next;
+            }
+            if let Cmd::PrepareSeek(key) | Cmd::Seek(key, _) = cmd {
+                if self.seek_replaced(key) {
+                    continue;
+                }
+            }
+            return Some(cmd);
+        }
+    }
+}
+
 pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Sender<Cmd> {
     let (tx, rx) = channel();
     let own = tx.clone();
     crate::util::thread("media", move || {
+        let mut inbox = Inbox { rx, queued: VecDeque::new() };
         let Ok(m) = Manager::RequestAsync().and_then(|a| a.join()) else { return };
         let send = own.clone();
         let _ = m.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
@@ -367,12 +412,13 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                 if let Some(reader) = &mut reader {
                     if panel {
                         force |= reader.seeking();
-                        reader.update(track, cmd);
-                        waiting = reader.seeking();
+                        reader.update(track, cmd, &mut inbox);
+                        // Don't send the old clock over a newer local preview.
+                        waiting = reader.seeking() || (!track.can_like && reader.confirming_like(key, true)) || (force && inbox.seek_replaced(key));
                     } else if reader.confirming_like(key, false) {
                         // Finish a queued second click even if Home just closed.
                         // Keep the hidden card free of app-specific controls.
-                        reader.update(&mut track.clone(), Cmd::Panel(false));
+                        reader.update(&mut track.clone(), Cmd::Panel(false), &mut inbox);
                     }
                     if waiting {
                         // Keep servicing new commands while the player's clock catches up.
@@ -382,7 +428,7 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                     }
                 }
                 if !panel && poll.is_none() {
-                    reader = None;
+                    reader = reader.and_then(|r| r.on_close(key));
                 }
             } else {
                 reader = None;
@@ -393,19 +439,41 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                 last = now.clone();
                 post(now);
             }
-            cmd = match if let Some(delay) = poll { rx.recv_timeout(delay) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) } {
-                Ok(c) => c,
-                Err(RecvTimeoutError::Timeout) => Cmd::Changed,
-                Err(_) => break,
-            };
-            // Players announce every change several times over.
-            while cmd == Cmd::Changed {
-                match rx.try_recv() {
-                    Ok(c) => cmd = c,
-                    Err(_) => break,
-                }
-            }
+            let Some(next) = inbox.next(poll) else { break };
+            cmd = next;
         }
     });
     tx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_last_seek_survives_without_losing_other_commands() {
+        let (tx, rx) = channel();
+        let mut inbox = Inbox { rx, queued: VecDeque::new() };
+        for cmd in [Cmd::PrepareSeek(1), Cmd::Seek(1, 15.), Cmd::Changed, Cmd::Players, Cmd::Like(1, Some(false)), Cmd::PrepareSeek(1), Cmd::Seek(1, 90.)] {
+            tx.send(cmd).unwrap();
+        }
+        drop(tx);
+        assert_eq!(inbox.next(None), Some(Cmd::Players));
+        assert_eq!(inbox.next(None), Some(Cmd::Like(1, Some(false))));
+        assert_eq!(inbox.next(None), Some(Cmd::Seek(1, 90.)));
+        assert_eq!(inbox.next(None), None);
+    }
+
+    #[test]
+    fn an_in_flight_seek_can_be_cancelled_before_the_click() {
+        let (tx, rx) = channel();
+        let mut inbox = Inbox { rx, queued: VecDeque::new() };
+        tx.send(Cmd::Seek(2, 20.)).unwrap();
+        assert!(!inbox.seek_replaced(1));
+        tx.send(Cmd::PrepareSeek(1)).unwrap();
+        assert!(inbox.seek_replaced(1));
+        tx.send(Cmd::Panel(false)).unwrap();
+        assert!(inbox.seek_replaced(2));
+        assert_eq!(inbox.next(None), Some(Cmd::Panel(false)));
+    }
 }

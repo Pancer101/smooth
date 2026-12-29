@@ -198,7 +198,7 @@ impl Mask {
         unsafe { GetWindowRgnBox(self.player, &mut RECT::default()) == NULLREGION && frame_enabled(self.player) == Ok(false) }
     }
 
-    fn hide(&self) -> Result<(), ()> {
+    pub(super) fn hide(&self) -> Result<(), ()> {
         unsafe {
             if !clip(self.player, 0, 0, 0) {
                 return Err(());

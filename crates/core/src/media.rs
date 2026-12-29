@@ -91,18 +91,28 @@ pub struct Likes(Option<Pending>);
 
 struct Pending {
     key: u64,
-    sent: bool,
-    wanted: bool,
+    // With no initial library state there is no safe prediction or reversal.
+    change: Option<Change>,
     started: Instant,
 }
 
+struct Change {
+    sent: bool,
+    wanted: bool,
+}
+
+const LIKE_SETTLE: Duration = Duration::from_millis(900);
+
 impl Likes {
     pub fn pending(&self, key: u64, now: Instant) -> bool {
-        self.0.as_ref().is_some_and(|p| p.key == key && now.duration_since(p.started) < Duration::from_secs(3))
+        self.0.as_ref().is_some_and(|p| {
+            let timeout = if p.change.is_some() { Duration::from_secs(3) } else { LIKE_SETTLE };
+            p.key == key && now.duration_since(p.started) < timeout
+        })
     }
 
     pub fn queued(&self) -> bool {
-        self.0.as_ref().is_some_and(|p| p.sent != p.wanted)
+        self.0.as_ref().and_then(|p| p.change.as_ref()).is_some_and(|c| c.sent != c.wanted)
     }
 
     /// A click carries the state shown when it was pressed. An unknown state
@@ -110,24 +120,34 @@ impl Likes {
     pub fn update(&mut self, key: u64, saved: Option<bool>, click: Option<Option<bool>>, now: Instant, invoke: impl FnOnce() -> bool) -> Option<bool> {
         let current = self.pending(key, now);
         let wanted = if let Some(mut pending) = self.0.take().filter(|_| current) {
-            if click == Some(Some(pending.wanted)) {
-                pending.wanted = !pending.wanted;
+            let Some(change) = &mut pending.change else {
+                // Two blind toggles can cancel each other before the library
+                // has reported anything. A second press never extends the wait.
+                if saved.is_none() {
+                    self.0 = Some(pending);
+                }
+                return saved;
+            };
+            if click == Some(Some(change.wanted)) {
+                change.wanted = !change.wanted;
             }
             // The Store player may publish a local change immediately, yet
             // ignore the next Invoke while it is still syncing that change.
-            if saved != Some(pending.sent) || now.duration_since(pending.started) < Duration::from_millis(900) {
-                let shown = pending.wanted;
+            if saved != Some(change.sent) || now.duration_since(pending.started) < LIKE_SETTLE {
+                let shown = change.wanted;
                 self.0 = Some(pending);
                 return Some(shown);
             }
-            pending.wanted
+            change.wanted
         } else {
             let Some(expected) = click else { return saved };
             if expected != saved {
                 return saved;
             }
             let Some(was) = expected else {
-                invoke();
+                if invoke() {
+                    self.0 = Some(Pending { key, change: None, started: now });
+                }
                 return None;
             };
             !was
@@ -135,7 +155,7 @@ impl Likes {
         if saved == Some(wanted) || !invoke() {
             return saved;
         }
-        self.0 = Some(Pending { key, sent: wanted, wanted, started: now });
+        self.0 = Some(Pending { key, change: Some(Change { sent: wanted, wanted }), started: now });
         Some(wanted)
     }
 }
@@ -191,6 +211,39 @@ mod tests {
         assert_eq!(saved("", 249.0, tracks.into_iter()), None);
         assert_eq!(saved("B, A", 235.0, [("A, B", 235_890, true)].into_iter()), Some(true));
         assert_eq!(saved("B, C", 235.0, [("A, B", 235_890, true)].into_iter()), None);
+    }
+
+    #[test]
+    fn two_unknown_presses_only_invoke_once_until_the_player_settles() {
+        let mut likes = Likes::default();
+        let now = Instant::now();
+        assert_eq!(likes.update(7, None, Some(None), now, || true), None);
+        assert!(likes.pending(7, now));
+        assert!(!likes.queued());
+        assert_eq!(likes.update(7, None, Some(None), now + Duration::from_millis(80), || panic!("duplicate toggle")), None);
+        assert_eq!(likes.update(7, None, None, now + Duration::from_millis(300), || panic!()), None);
+        assert!(!likes.pending(7, now + Duration::from_secs(1)));
+        let mut clicked = false;
+        likes.update(7, None, Some(None), now + Duration::from_secs(1), || {
+            clicked = true;
+            true
+        });
+        assert!(clicked);
+    }
+
+    #[test]
+    fn an_unknown_press_recovers_on_confirmation_failure_or_song_change() {
+        let mut likes = Likes::default();
+        let now = Instant::now();
+        likes.update(7, None, Some(None), now, || false);
+        assert!(!likes.pending(7, now));
+        likes.update(7, None, Some(None), now, || true);
+        assert_eq!(likes.update(7, Some(true), Some(None), now + Duration::from_millis(80), || panic!()), Some(true));
+        assert!(!likes.pending(7, now));
+        likes.update(7, None, Some(None), now, || true);
+        likes.update(8, None, Some(None), now, || true);
+        assert!(likes.pending(8, now));
+        assert!(!likes.pending(7, now));
     }
 
     #[test]
