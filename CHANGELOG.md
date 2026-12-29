@@ -411,6 +411,25 @@ is off until you switch it on, so Smooth looks as before, and the settings have 
 - In several languages long descriptions in the settings were cut.
 - "This evening" is understood in every language: "Film heute Abend um 8:30" is no longer in the morning.
 
+## 0.6.2
+
+Download **smooth.exe** for Windows 11 x64. If you already use the Pancer101 fork, you can update from Smooth.
+
+### AI limits and agents
+
+- Open the AI limits island to switch between **AI limits**, **Agents** and **Notifications**. Choose provider icons next to the usage rings in **Settings → AI limits**.
+- The blue dot on the bar counts finished Codex chats with unread results. Click the count to see the tasks. Open a chat in Smooth or Codex to clear its dot on the next refresh.
+- Click a Codex task to open its chat, even if another chat has the same name. Unread results stay visible until you read them.
+- Use **Settings → AI limits → Outside T3 Code** to control local session monitoring. Codex read receipts are read locally when available. Other clients keep their recent activity view.
+- The Agents tab also shows T3 Code activity, requests for approval and recent replies. You can keep a compact T3 Code window on top.
+
+### Notifications
+
+- Review AI notifications in their own tab. Dismissing a Windows notification leaves the unread task count unchanged.
+- Click a notification to return to its sender. Smooth can open the matching Codex chat when the notification identifies it or its title matches a single local chat.
+
+Run `smooth.exe --try` to try the build with the Windows taskbar visible. The download includes **SHA256SUMS.txt** for verification.
+
 ## 0.6.1
 
 This is the first Windows 11 x64 release of the Pancer101 fork, based on Smooth 0.6.0. Download **smooth.exe** below. This build checks the fork for future updates.
