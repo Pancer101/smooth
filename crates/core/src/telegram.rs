@@ -4,11 +4,26 @@ pub fn executable(path: &str) -> bool {
     path.rsplit(['\\', '/']).next().is_some_and(|s| s.eq_ignore_ascii_case("Telegram.exe"))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Message,
+    HideAll,
+}
+
 /// Telegram's window.style uses 320 × 80, 6 pixels from the side of the
-/// work area. Allow rounding and different interface scales. The separate
-/// "Hide all" button is 320 × 36, and the reply editor expands the window.
-pub fn banner(width: i32, height: i32, side_gap: i32) -> bool {
-    (240..=1600).contains(&width) && (60..=400).contains(&height) && (width - 4 * height).abs() <= 6 && (0..=width / 16).contains(&side_gap)
+/// work area. The separate "Hide all" button is 320 × 36. Allow rounding
+/// at different scales, but never hide the expanded reply editor.
+pub fn kind(width: i32, height: i32, side_gap: i32) -> Option<Kind> {
+    if !(240..=1600).contains(&width) || !(0..=width / 16).contains(&side_gap) || !(27..=400).contains(&height) {
+        return None;
+    }
+    if (width - 4 * height).abs() <= 6 {
+        Some(Kind::Message)
+    } else if (9 * width - 80 * height).abs() <= 96 {
+        Some(Kind::HideAll)
+    } else {
+        None
+    }
 }
 
 /// Separate the single heading from up to two preview lines. If the heading
@@ -42,10 +57,13 @@ mod tests {
         assert!(executable(r"C:\Apps\TELEGRAM.EXE"));
         assert!(!executable(r"C:\Telegram.exe\OtherTelegram.exe"));
         for (w, h, gap) in [(320, 80, 6), (400, 100, 8), (639, 160, 12)] {
-            assert!(banner(w, h, gap));
+            assert_eq!(kind(w, h, gap), Some(Kind::Message));
         }
-        for (w, h, gap) in [(320, 36, 6), (320, 120, 6), (320, 80, 280), (1920, 480, 0), (0, 0, 0)] {
-            assert!(!banner(w, h, gap));
+        for (w, h, gap) in [(320, 36, 6), (400, 45, 8), (639, 72, 12)] {
+            assert_eq!(kind(w, h, gap), Some(Kind::HideAll));
+        }
+        for (w, h, gap) in [(320, 120, 6), (320, 80, 280), (320, 36, 280), (320, 42, 6), (1920, 480, 0), (0, 0, 0)] {
+            assert_eq!(kind(w, h, gap), None);
         }
     }
 

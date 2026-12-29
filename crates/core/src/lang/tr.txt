@@ -333,7 +333,7 @@ Type a sum to calculate it, “timer 10” to start a timer, “yt”, “gh”,
 Do not disturb = Rahatsız etmeyin
 New ones wait quietly in the home panel = Yeni bildirimler ana panelde sessizce bekler
 Show in the pill = Kapsülde göster
-Recognize text in Telegram pop-ups on this device = Telegram bildirim pencerelerindeki metni bu cihazda tanı
+Show Telegram pop-ups only in Smooth. Text is recognized on this device. = Telegram bildirimlerini yalnızca Smooth’ta göster. Metin bu cihazda tanınır.
 New message = Yeni mesaj
 For how long = Gösterim süresi
 Offer login codes = Giriş kodlarını öner

@@ -171,15 +171,19 @@ is only read while the home panel, the pill or login codes need it.
 
 ### Telegram Desktop
 
-If Telegram uses Windows notifications, Smooth already receives them through Windows.
 For Telegram's own pop-ups, turn on **Settings → Notifications → Telegram Desktop** in Smooth.
-The visible preview appears in the notification list (Win+N) and follows your pill, island and Do not disturb settings.
-Clicking a preview opens Telegram. Its original pop-up stays available for replies.
+Smooth hides each captured pop-up and shows its preview in the notification list (Win+N).
+Your pill and Do not disturb settings still apply. Click a preview to open Telegram.
+The original stays visible if Smooth cannot queue the preview or is running in trial mode (`--try`).
 
-This option is off by default. Windows recognizes the text of the individual pop-up locally.
+The Telegram Desktop option is off by default. Windows recognizes the text of the individual pop-up locally.
 Recognition can make mistakes. If no text is readable, Smooth shows “New message”.
 Smooth keeps up to 32 previews in memory until you dismiss them, disable the option or quit.
 It does not read chat history or offer login codes from recognized text.
+
+If Telegram uses Windows notifications, Smooth already receives them through Windows.
+To keep only the Smooth banner in this mode, open **Windows Settings → System → Notifications → Telegram Desktop**.
+Turn off **Show notification banners** and leave notifications in the notification center enabled.
 
 ## Limits from anywhere
 

@@ -332,7 +332,7 @@ Type a sum to calculate it, “timer 10” to start a timer, “yt”, “gh”,
 Do not disturb = 방해 금지
 New ones wait quietly in the home panel = 새 알림은 홈 패널에 조용히 쌓입니다.
 Show in the pill = 캡슐에 표시
-Recognize text in Telegram pop-ups on this device = 이 기기에서 Telegram 팝업의 텍스트 인식
+Show Telegram pop-ups only in Smooth. Text is recognized on this device. = Telegram 알림은 Smooth에만 표시합니다. 텍스트는 이 기기에서 인식합니다.
 New message = 새 메시지
 For how long = 표시 시간
 Offer login codes = 로그인 코드 제안

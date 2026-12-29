@@ -1,7 +1,7 @@
 //! Telegram Desktop's custom notifications never enter the Windows list.
 //! Only request pixels from the individual banner, never from the desktop.
 use crate::{util, wins, Post};
-use smooth_core::telegram;
+use smooth_core::telegram::{self, Kind};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -43,50 +43,76 @@ impl Preview {
 }
 
 pub struct Reader {
-    tx: SyncSender<(Popup, Weak<()>)>,
+    tx: SyncSender<Request>,
     generation: Arc<()>,
+}
+
+struct Request {
+    popup: Popup,
+    replace: bool,
+    generation: Weak<()>,
+}
+
+struct Capture {
+    preview: Preview,
+    pixels: Option<Vec<u8>>,
+    width: i32,
+    height: i32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Position {
+    monitor: isize,
+    left: i32,
+    width: i32,
+    height: i32,
+    kind: Kind,
+}
+
+struct Recent {
+    popup: Popup,
+    position: Position,
+    hidden: bool,
+    generation: Weak<()>,
+}
+
+impl Recent {
+    // The thin button is a separate top-level window. Only suppress it
+    // alongside a message we just replaced in this particular stack.
+    fn same_stack(&self, popup: Popup, pos: Position) -> bool {
+        self.hidden && self.popup.pid == popup.pid && self.position.monitor == pos.monitor && self.position.left == pos.left && self.position.width == pos.width
+    }
 }
 
 impl Reader {
     pub fn start(post: Post<Preview>) -> Self {
-        let (tx, rx) = sync_channel::<(Popup, Weak<()>)>(16);
+        // OCR can take longer than Telegram's entire fade-in. Never let it
+        // hold up the capture and suppression of the next popup in a burst.
+        let (images, captures) = sync_channel::<Capture>(8);
+        util::thread("telegram-ocr", move || {
+            for Capture { mut preview, pixels, width, height } in captures {
+                if preview.current() {
+                    preview.text = pixels.and_then(|pixels| recognize(&pixels, width, height));
+                    post(preview);
+                }
+            }
+        });
+        let (tx, rx) = sync_channel::<Request>(16);
         util::thread("telegram-notifications", move || {
-            let mut recent = Vec::<Popup>::new();
-            for (popup, generation) in rx {
-                if generation.upgrade().is_none() || popup.shown.elapsed() > Duration::from_secs(3) {
+            let mut recent = Vec::<Recent>::new();
+            for request in rx {
+                if request.generation.upgrade().is_none() || request.popup.shown.elapsed() > Duration::from_secs(3) {
                     continue;
                 }
-                let Some(exe) = util::process_path(popup.pid).filter(|path| telegram::executable(path)) else { continue };
-                recent.retain(|p| p.shown.elapsed() < Duration::from_secs(2));
-                if recent.iter().any(|p| p.window == popup.window && p.pid == popup.pid) {
-                    continue;
+                if let Some(exe) = util::process_path(request.popup.pid).filter(|path| telegram::executable(path)) {
+                    capture(request, exe, &mut recent, &images);
                 }
-                // Allow the first paint, while Qt still uses a layered window
-                // for its 150 ms fade-in and we can verify display affinity.
-                std::thread::sleep(Duration::from_millis(75).saturating_sub(popup.shown.elapsed()));
-                if generation.upgrade().is_none() {
-                    continue;
-                }
-                let Some((w, h)) = bounds(popup) else { continue };
-                recent.push(popup);
-                let window = util::hwnd(popup.window);
-                let mut affinity = 0;
-                let readable = unsafe { GetWindowDisplayAffinity(window, &mut affinity) }.is_ok();
-                if affinity != 0 {
-                    continue;
-                }
-                let pixels = if readable { print_banner(window, w, h) } else { None };
-                if bounds(popup) != Some((w, h)) {
-                    continue;
-                }
-                let text = pixels.and_then(|pixels| recognize(&pixels, w, h));
-                post(Preview { exe, text, generation });
             }
         });
         Self { tx, generation: Arc::new(()) }
     }
-    pub fn shown(&self, popup: Popup) {
-        let _ = self.tx.try_send((popup, Arc::downgrade(&self.generation)));
+    pub fn shown(&self, popup: Popup, replace: bool) {
+        let _ = self.tx.try_send(Request { popup, replace, generation: Arc::downgrade(&self.generation) });
     }
     /// Dropping the reader or clearing the list invalidates work already queued.
     pub fn clear(&mut self) {
@@ -94,26 +120,77 @@ impl Reader {
     }
 }
 
-fn bounds(popup: Popup) -> Option<(i32, i32)> {
+fn capture(request: Request, exe: String, recent: &mut Vec<Recent>, images: &SyncSender<Capture>) {
+    let Request { popup, replace, generation } = request;
+    // Allow one frame for the first paint, well before the end of the fade-in.
+    std::thread::sleep(Duration::from_millis(16).saturating_sub(popup.shown.elapsed()));
+    if generation.upgrade().is_none() {
+        return;
+    }
+    let Some(position) = bounds(popup) else { return };
+    recent.retain(|r| r.generation.ptr_eq(&generation) && r.popup.shown.elapsed() < Duration::from_secs(2));
+    if position.kind == Kind::HideAll {
+        if replace && recent.iter().any(|r| r.same_stack(popup, position)) {
+            hide(popup, position);
+        }
+        return;
+    }
+    if let Some(old) = recent.iter().find(|r| r.popup.window == popup.window && r.popup.pid == popup.pid) {
+        if replace && old.hidden && old.position == position {
+            hide(popup, position);
+        }
+        return;
+    }
+    let window = util::hwnd(popup.window);
+    let mut affinity = 0;
+    let readable = unsafe { GetWindowDisplayAffinity(window, &mut affinity) }.is_ok();
+    if affinity != 0 {
+        return;
+    }
+    let Position { width, height, .. } = position;
+    let pixels = if readable { print_banner(window, width, height) } else { None };
+    if bounds(popup) != Some(position) || generation.upgrade().is_none() {
+        return;
+    }
+    let preview = Preview { exe, text: None, generation: generation.clone() };
+    // If the queue is full or the reader has stopped, leave the original alone.
+    if images.try_send(Capture { preview, pixels, width, height }).is_err() {
+        return;
+    }
+    let hidden = replace && generation.upgrade().is_some() && hide(popup, position);
+    recent.push(Recent { popup, position, hidden, generation });
+}
+
+/// Hide only this transient window. Telegram still owns its lifetime. Never
+/// close it, activate it, click it or change the Windows notification profile.
+fn hide(popup: Popup, position: Position) -> bool {
+    if bounds(popup) != Some(position) || wins::foreground() == popup.window {
+        return false;
+    }
+    unsafe { ShowWindowAsync(util::hwnd(popup.window), SW_HIDE).as_bool() }
+}
+
+fn bounds(popup: Popup) -> Option<Position> {
     let window = util::hwnd(popup.window);
     if candidate(window)?.pid != popup.pid || wins::hung(popup.window) || wins::cloaked(window) {
         return None;
     }
     let mut r = RECT::default();
     let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let screen = unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONULL) };
     unsafe {
         // Qt can raise the tool window just after the show event.
         if !IsWindowVisible(window).as_bool() || !WINDOW_EX_STYLE(GetWindowLongW(window, GWL_EXSTYLE) as u32).contains(WS_EX_TOPMOST) {
             return None;
         }
         GetWindowRect(window, &mut r).ok()?;
-        if !GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONULL), &mut monitor).as_bool() {
+        if !GetMonitorInfoW(screen, &mut monitor).as_bool() {
             return None;
         }
     }
     let (w, h) = (r.right - r.left, r.bottom - r.top);
     let gap = (r.left - monitor.rcWork.left).min(monitor.rcWork.right - r.right);
-    telegram::banner(w, h, gap).then_some((w, h))
+    Some(Position { monitor: screen.0 as isize, left: r.left, width: w, height: h, kind: telegram::kind(w, h, gap)? })
 }
 
 /// PrintWindow can wait for the other process, so it only runs on the dedicated worker.
@@ -174,6 +251,22 @@ mod tests {
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
     #[test]
+    fn only_a_replaced_message_can_hide_its_own_stack_button() {
+        let popup = Popup { window: 10, pid: 7, shown: Instant::now() };
+        let position = Position { monitor: 1, left: 6, width: 320, height: 80, kind: Kind::Message };
+        let button = Popup { window: 11, ..popup };
+        let strip = Position { height: 36, kind: Kind::HideAll, ..position };
+        let mut recent = Recent { popup, position, hidden: true, generation: Weak::new() };
+        assert!(recent.same_stack(button, strip));
+        assert!(!recent.same_stack(Popup { pid: 9, ..button }, strip));
+        assert!(!recent.same_stack(button, Position { monitor: 2, ..strip }));
+        assert!(!recent.same_stack(button, Position { left: 1594, ..strip }));
+        assert!(!recent.same_stack(button, Position { width: 400, ..strip }));
+        recent.hidden = false;
+        assert!(!recent.same_stack(button, strip));
+    }
+
+    #[test]
     fn clearing_and_disabling_discard_late_results() {
         let mut reader = Reader::start(Arc::new(|_| {}));
         let result = |r: &Reader| Preview { exe: String::new(), text: None, generation: Arc::downgrade(&r.generation) };
@@ -189,20 +282,57 @@ mod tests {
 
     #[test]
     #[ignore = "requires a Windows desktop and an installed OCR language"]
-    fn reads_a_synthetic_banner_without_telegram() {
+    fn replaces_only_queued_banners_and_reads_the_copy_after_hiding() {
         unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
             let style = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED;
-            let window = CreateWindowExW(style, w!("STATIC"), None, WS_POPUP, -32000, -32000, 480, 120, None, None, None, None).unwrap();
-            SetLayeredWindowAttributes(window, Default::default(), 250, LWA_ALPHA).unwrap();
-            assert!(candidate(window).is_some());
+            let mut work = RECT::default();
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work as *mut _ as _), Default::default()).unwrap();
+            let make = |height| {
+                let h = CreateWindowExW(style, w!("STATIC"), None, WS_POPUP, work.left + 9, work.top + 10, 480, height, None, None, None, None).unwrap();
+                SetLayeredWindowAttributes(h, Default::default(), 1, LWA_ALPHA).unwrap();
+                let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+                h
+            };
+            let window = make(120);
             for (y, line) in [(12, w!("Telegram 12345")), (51, w!("Message 67890"))] {
                 CreateWindowExW(Default::default(), w!("STATIC"), line, WS_CHILD | WS_VISIBLE, 125, y, 300, 30, Some(window), None, None, None).unwrap();
             }
+            let button = make(54);
+            let generation = Arc::new(());
+            let request = |h, replace| Request { popup: candidate(h).unwrap(), replace, generation: Arc::downgrade(&generation) };
+            let (images, captures) = sync_channel(1);
+            let mut recent = vec![];
+            let send = |h, replace, recent: &mut Vec<Recent>| capture(request(h, replace), "test".into(), recent, &images);
+            let visible = |h| {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&msg);
+                }
+                IsWindowVisible(h).as_bool()
+            };
+            send(button, true, &mut recent);
+            assert!(visible(button), "an unrelated strip is untouched");
+            send(window, false, &mut recent);
+            assert!(visible(window), "trial mode leaves the original visible");
+            recent.clear();
+            send(window, true, &mut recent);
+            assert!(visible(window), "the queue is full");
+            captures.try_recv().unwrap();
+            send(window, true, &mut recent);
+            assert!(!visible(window), "the preview was queued");
+            let saved = captures.try_recv().unwrap();
             let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
-            let pixels = print_banner(window, 480, 120);
+            assert!(visible(window));
+            send(window, true, &mut recent);
+            assert!(!visible(window), "a repeated show of the same popup is hidden again");
+            assert!(captures.try_recv().is_err(), "only one preview for the same popup");
+            send(button, true, &mut recent);
+            assert!(!visible(button), "the stack control goes with its message");
+            assert!(captures.try_recv().is_err(), "the button is not a notification");
+            DestroyWindow(button).unwrap();
             DestroyWindow(window).unwrap();
-            let text = recognize(&pixels.unwrap(), 480, 120);
+            let text = recognize(&saved.pixels.unwrap(), saved.width, saved.height);
             CoUninitialize();
             let (title, body) = text.expect("recognize two lines");
             assert!(title.contains("12345") && body.contains("67890"), "{title} / {body}");

@@ -331,7 +331,7 @@ Type a sum to calculate it, “timer 10” to start a timer, “yt”, “gh”,
 Do not disturb = Ne pas déranger
 New ones wait quietly in the home panel = Les nouvelles attendent discrètement dans l'Accueil
 Show in the pill = Afficher dans la pilule
-Recognize text in Telegram pop-ups on this device = Reconnaître le texte des fenêtres de notification Telegram sur cet appareil
+Show Telegram pop-ups only in Smooth. Text is recognized on this device. = Afficher les notifications Telegram uniquement dans Smooth. Le texte est reconnu sur cet appareil.
 New message = Nouveau message
 For how long = Durée d'affichage
 Offer login codes = Proposer les codes de connexion
