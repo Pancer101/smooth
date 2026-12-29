@@ -136,6 +136,7 @@ pub enum Island {
     Cpu,
     Disk,
     Network,
+    Batteries,
     #[serde(alias = "agents")]
     Ai,
     Github,
@@ -154,6 +155,7 @@ impl Island {
         Island::Cpu,
         Island::Disk,
         Island::Network,
+        Island::Batteries,
         Island::Ai,
         Island::Github,
         Island::ScreenTime,
@@ -671,6 +673,8 @@ mod tests {
         c.bar.pins = Some(vec!["a".into()]);
         assert!(!Config::parse("[bar]\nall_screens = false").bar.floating_panels);
         c.bar.floating_panels = true;
+        assert!(!c.bar.order.contains(&Island::Batteries));
+        c.bar.order.push(Island::Batteries);
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
         // What was written before there was a choice.

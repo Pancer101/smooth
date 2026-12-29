@@ -29,6 +29,7 @@ pub enum Msg {
     Levels([f32; os::audio::BANDS]),
     Sound(os::audio::Sound),
     Net(os::net::Net),
+    Batteries(Vec<smooth_core::batteries::Battery>),
     Screens(Vec<os::power::Screen>),
     Schemes((Option<os::power::Mode>, Vec<os::power::Plan>)),
     InUse(os::privacy::InUse),
@@ -233,6 +234,18 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
                 }
             };
             link.send(Msg::Stats(now, list));
+        }
+    });
+    tx
+}
+
+/// At most one read in progress and one pending, even during a burst of USB changes.
+pub fn batteries(link: &Link) -> std::sync::mpsc::SyncSender<()> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let link = link.clone();
+    thread("batteries", move || {
+        while rx.recv().is_ok() {
+            link.send(Msg::Batteries(os::batteries::read()));
         }
     });
     tx

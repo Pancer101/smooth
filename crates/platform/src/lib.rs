@@ -5,6 +5,7 @@
 pub mod agents;
 pub mod apps;
 pub mod audio;
+pub mod batteries;
 pub mod clipboard;
 pub mod explorer;
 pub mod files;

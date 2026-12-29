@@ -41,6 +41,7 @@ pub enum Tick {
     Second,
     MediaReturn,
     Stats,
+    Batteries,
     /// Something the pill shows has run out.
     Pill,
     /// Top notification island phase transition.
@@ -143,6 +144,7 @@ pub struct Services {
     pub audio: Sender<audio::Cmd>,
     pub media: Sender<media::Cmd>,
     pub net: Sender<net::Cmd>,
+    batteries: Option<std::sync::mpsc::SyncSender<()>>,
     /// While something needs them.
     pub notes: Option<Sender<notify::Cmd>>,
     pub light: Sender<power::Cmd>,
@@ -300,6 +302,7 @@ impl App {
             audio: audio::start(link.post(Msg::Sound)),
             media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
             net: net::start(link.post(Msg::Net)),
+            batteries: None,
             notes: st.cfg.reads_notifications().then(|| notify::start(link.post(Msg::Notes))),
             light: power::brightness(link.post(Msg::Screens)),
             power: power::schemes(link.post(Msg::Schemes)),
@@ -539,6 +542,10 @@ impl App {
         crate::uia::publish(self);
     }
 
+    fn showing_batteries(&self) -> bool {
+        self.visible && !self.game && (self.panel() == Some(&What::Widget(Island::Batteries)) || self.screens.iter().any(|s| s.side == Side::Here && s.island(Island::Batteries).is_some()))
+    }
+
     /// Start and stop whatever costs something, depending on what is on show.
     fn demand(&mut self) {
         let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
@@ -562,6 +569,13 @@ impl App {
             );
         } else if !stats {
             self.cancel(Tick::Stats);
+        }
+        if self.showing_batteries() {
+            if !self.waiting(Tick::Batteries) {
+                self.after(Tick::Batteries, 0);
+            }
+        } else {
+            self.cancel(Tick::Batteries);
         }
         // The second hand: a running timer, or a song that is being looked at.
         let home = self.panel() == Some(&What::Home) && self.st.cfg.home.media && self.st.track.is_some();
@@ -750,6 +764,16 @@ impl App {
                 }
             }
             Tick::Learn => self.learn(false),
+            Tick::Batteries => {
+                if self.showing_batteries() {
+                    let worker = self.to.batteries.get_or_insert_with(|| jobs::batteries(&self.link));
+                    if worker.try_send(()).is_ok() && self.panel() == Some(&What::Widget(Island::Batteries)) {
+                        self.st.refreshing_batteries = true;
+                        self.dirty |= topic::BATTERIES;
+                    }
+                    self.after(Tick::Batteries, 30_000);
+                }
+            }
             Tick::Rescan => {
                 let cmd = match self.panel() {
                     Some(What::Quick(Quick::Wifi)) => net::Cmd::Scan,
@@ -885,7 +909,15 @@ impl App {
                 self.after(Tick::Display, 400);
             }
             Ev::Display => self.after(Tick::Display, 400),
+            Ev::DevicesChanged => {
+                if self.showing_batteries() {
+                    self.after(Tick::Batteries, 800);
+                }
+            }
             Ev::Resumed => {
+                if self.showing_batteries() {
+                    self.after(Tick::Batteries, 800);
+                }
                 self.after(Tick::Display, 800);
                 self.after(Tick::Minute, 0);
                 for t in [Tick::Weather, Tick::Calendars, Tick::Github] {
@@ -1091,6 +1123,13 @@ impl App {
                     if turned && self.bubble.1.volume(Instant::now()) {
                         self.instead_of_bubble();
                     }
+                }
+            }
+            Msg::Batteries(batteries) => {
+                if st.refreshing_batteries || st.batteries != batteries {
+                    st.refreshing_batteries = false;
+                    st.batteries = batteries;
+                    self.dirty |= topic::BATTERIES;
                 }
             }
             Msg::Net(n) => {
@@ -2045,6 +2084,7 @@ impl App {
             }
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
+            What::Widget(Island::Batteries) => self.after(Tick::Batteries, 0),
             What::Widget(Island::Ai) => {
                 self.after(Tick::Limits, 0);
                 self.agents_at = None;

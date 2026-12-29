@@ -113,6 +113,12 @@ To show the bar on the main monitor alone, turn off *Settings → Bar → On eve
 whether each shows all open apps or only those with a window on that screen.
 
 Turn on *Settings → Bar → Islands → Show desktop* for a button in the corner that works like <kbd>Win</kbd>+<kbd>D</kbd>.
+
+Turn on *Settings → Bar → Islands → Device batteries* to see the charge of connected peripherals.
+Click the island for names, percentages and a refresh button. With more than three devices the bar shows the
+three lowest levels. An ≈ marks an estimate. Devices that supply no reading are left out.
+Smooth reads Bluetooth and game controller levels from Windows, standard HID battery reports and selected
+USB receivers. Readings refresh every 30 seconds while the island or its panel is visible.
 Click it to show the desktop and click again to bring your windows back. Drag it along the bar to move it.
 
 To keep a notification-area icon on the bar, open quick settings and choose *Pin icons* beside *In the background*.
