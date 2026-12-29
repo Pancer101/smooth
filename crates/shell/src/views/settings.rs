@@ -1886,6 +1886,35 @@ mod tests {
     }
 
     #[test]
+    fn start_import_actions_follow_the_pinned_group_and_saved_layout() {
+        use smooth_core::start::StartPins;
+        use smooth_core::start_import::Mode;
+
+        let easel = Easel::new();
+        let mut st = state();
+        st.cfg.search.pinned = true;
+        let draw = |st: &State| {
+            easel.draw(st, screen(1080.0), (612.0, 1500.0), |ui| {
+                let area = ui.p.area();
+                let height = fill(ui, area, true, Page::Search);
+                assert_eq!(fill(ui, area, false, Page::Search), height);
+            })
+        };
+        assert!(!draw(&st).spots.iter().any(|s| matches!(s.act, Act::ImportStart)));
+        st.settings_groups.toggle(SettingsGroup::Pinned, Instant::now(), Motion { reduced: true, ..Default::default() });
+        assert!(draw(&st).spots.iter().any(|s| matches!(s.act, Act::ImportStart)));
+        let pins = StartPins::from_bar(&["Editor".into()]);
+        st.start_import = StartImport::Ready(pins.clone());
+        let preview = draw(&st);
+        assert!(preview.spots.iter().any(|s| matches!(s.act, Act::CancelStartImport)));
+        assert!(preview.spots.iter().any(|s| matches!(s.act, Act::ApplyStart(Mode::Add))));
+        assert!(preview.spots.iter().any(|s| matches!(s.act, Act::ApplyStart(Mode::Replace))));
+        st.start_import = StartImport::Idle;
+        st.cfg.bar.import_start(pins);
+        assert!(draw(&st).spots.iter().any(|s| matches!(s.act, Act::UndoStartImport)));
+    }
+
+    #[test]
     fn every_setting_is_on_one_page_or_stays_when_all_start_over() {
         // What people have put together themselves, or what is not on a page at all.
         let stays = [
@@ -1899,6 +1928,7 @@ mod tests {
             "games.played",
             "bar.pins",
             "bar.start_pins",
+            "bar.start_undo",
             "bar.hidden_apps",
             "bar.always_show",
             "bar.icons",

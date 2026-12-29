@@ -35,6 +35,7 @@ fn import_start_from_settings() -> Result<()> {
     let _queue =
         unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
     let mut app = App::new(Run { trial: true, hands_off: true, screens: 1 })?;
+    app.st.settings_groups.toggle(SettingsGroup::Pinned, Instant::now(), smooth_motion::Motion { reduced: true, ..Default::default() });
     let monitor = app.screens[0].m.id;
     app.open(What::Settings(Page::Search), Some(monitor), None);
     app.settle();
