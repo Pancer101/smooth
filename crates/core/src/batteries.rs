@@ -9,18 +9,11 @@ pub struct Battery {
     pub container: u128,
     pub percent: u8,
     pub charging: bool,
-    /// Some controllers report only a range.
-    pub approximate: bool,
 }
 
 impl Battery {
     pub fn level(&self) -> String {
-        let value = crate::i18n::percent(self.percent);
-        if self.approximate {
-            format!("≈{value}")
-        } else {
-            value
-        }
+        crate::i18n::percent(self.percent)
     }
 }
 
@@ -97,7 +90,7 @@ mod tests {
 
     #[test]
     fn lowest_three_in_panel_order() {
-        let all = [60, 90, 0, 100, 25].map(|percent| Battery { name: String::new(), kind: DeviceKind::Other, container: 0, percent, charging: false, approximate: false });
+        let all = [60, 90, 0, 100, 25].map(|percent| Battery { name: String::new(), kind: DeviceKind::Other, container: 0, percent, charging: false });
         assert!(on_bar(&[]).is_empty());
         assert_eq!(on_bar(&all[..2]), [&all[0], &all[1]]);
         assert_eq!(on_bar(&all), [&all[0], &all[2], &all[4]]);

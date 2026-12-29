@@ -400,10 +400,7 @@ fn batteries(f: &mut Flow, all: &[Battery]) {
         });
         if extra == 0 {
             f.gap(4.0);
-            let mut like = smooth_core::i18n::percent(100);
-            if b.approximate {
-                like.insert(0, '≈');
-            }
+            let like = smooth_core::i18n::percent(100);
             f.sized(&b.level(), &like, 12.5, 600, if b.charging || b.percent <= 20 { battery_color(&c, b) } else { c.text });
         }
     }
@@ -1106,11 +1103,11 @@ mod tests {
         st.batteries = ["A", "B", "C", "D"]
             .into_iter()
             .zip([10, 0, 100, 25])
-            .map(|(name, percent)| Battery { name: name.into(), kind: DeviceKind::Mouse, container: 0, percent, charging: percent == 0, approximate: false })
+            .map(|(name, percent)| Battery { name: name.into(), kind: DeviceKind::Mouse, container: 0, percent, charging: percent == 0 })
             .collect();
         let description = detail(&st, Island::Batteries);
         for b in &st.batteries {
-            assert!(description.contains(&format!("{} {}", b.name, b.level())));
+            assert!(description.contains(&format!("{} {}", b.name, smooth_core::i18n::percent(b.percent))));
         }
         assert!(description.contains(tr("Charging")));
     }

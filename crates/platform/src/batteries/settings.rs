@@ -11,7 +11,8 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 pub fn open_settings(kind: DeviceKind, container: u128) {
     std::thread::spawn(move || unsafe {
         if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() {
-            if container == 0 || !open_device(kind, GUID::from_u128(container)) {
+            // Windows keeps pointer speed, buttons and scrolling on the shared Mouse page.
+            if kind == DeviceKind::Mouse || container == 0 || !open_device(kind, GUID::from_u128(container)) {
                 open_category(kind);
             }
             CoUninitialize();

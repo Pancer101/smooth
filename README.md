@@ -113,17 +113,18 @@ To show the bar on the main monitor alone, turn off *Settings → Bar → On eve
 whether each shows all open apps or only those with a window on that screen.
 
 Turn on *Settings → Bar → Islands → Show desktop* for a button in the corner that works like <kbd>Win</kbd>+<kbd>D</kbd>.
+Click it to show the desktop and click again to bring your windows back. Drag it along the bar to move it.
 
 Turn on *Settings → Bar → Islands → Device batteries* to see the charge of connected peripherals.
-Click the island for names, percentages and a refresh button. Click a device to open its Windows
-properties. Headphones and speakers open their sound output settings. If Windows supplies no
-device ID, Smooth opens the corresponding settings page. With more than three devices the bar shows the
-three lowest levels. An ≈ marks an estimate. Devices that supply no reading are left out.
+Click the island for names, percentages and a refresh button. Select a mouse to open
+*Bluetooth & devices → Mouse* in Windows Settings. Headphones and speakers open their sound output
+settings. Other devices open their Windows properties or the corresponding settings page if Windows
+supplies no device ID. With more than three devices the bar shows the three lowest levels.
+Some controllers report charge in steps, so their percentages are estimates. Devices that supply no reading are left out.
 Smooth reads Bluetooth and game controller levels from Windows, standard HID battery reports and selected
 USB receivers, including the MCHOSE X9 over 2.4 GHz. The receiver can stay plugged in while the
 headset is off. Smooth shows the X9 once it reports a level. Readings refresh every 30 seconds
 while the island or its panel is visible, and when you open the panel.
-Click it to show the desktop and click again to bring your windows back. Drag it along the bar to move it.
 
 To keep a notification-area icon on the bar, open quick settings and choose *Pin icons* beside *In the background*.
 You can also use *Settings → Bar → Tray icons*. Pinned icons appear together while their apps are running.

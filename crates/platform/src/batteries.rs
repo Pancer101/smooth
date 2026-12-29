@@ -21,7 +21,7 @@ pub fn read() -> Vec<Battery> {
     for d in crate::net::paired().into_iter().filter(|d| d.connected) {
         if let Some(percent) = d.battery {
             seen.insert(d.container);
-            found.push(Battery { name: d.name, kind: d.kind, container: d.container, percent, charging: false, approximate: false });
+            found.push(Battery { name: d.name, kind: d.kind, container: d.container, percent, charging: false });
         }
     }
 
@@ -65,7 +65,7 @@ fn controller(d: RawGameController) -> Option<Battery> {
     let full = report.FullChargeCapacityInMilliwattHours().ok()?.Value().ok()?;
     let left = report.RemainingCapacityInMilliwattHours().ok()?.Value().ok()?;
     let percent = batteries::percent(left.into(), 0, full)?;
-    Some(Battery { name: d.DisplayName().ok()?.to_string(), kind: DeviceKind::Gamepad, container: 0, percent, charging: status == BatteryStatus::Charging, approximate: full < 100 })
+    Some(Battery { name: d.DisplayName().ok()?.to_string(), kind: DeviceKind::Gamepad, container: 0, percent, charging: status == BatteryStatus::Charging })
 }
 
 fn open(path: &HSTRING, access: u32) -> Option<Owned<HANDLE>> {
@@ -96,7 +96,6 @@ fn from_hid(d: &DeviceInformation, container: u128) -> Option<Battery> {
         desc
     };
     let (page, usage) = (caps.UsagePage, caps.Usage);
-    let mut approximate = false;
     let (kind, (percent, charging)) = match (attr.VendorID, attr.ProductID, page, usage) {
         (0x3837, 0x100b, 0xff01, 1) if caps.FeatureReportByteLength == 65 => (DeviceKind::Mouse, mouse(*h)?),
         (0x3837, 0x6045, 0xff90, 1) if caps.InputReportByteLength == 64 && caps.OutputReportByteLength == 64 => {
@@ -107,7 +106,6 @@ fn from_hid(d: &DeviceInformation, container: u128) -> Option<Battery> {
             let dev = open(&path, GENERIC_READ.0)?;
             let mut buf = vec![0; caps.InputReportByteLength as usize];
             let n = transfer(*dev, &mut buf, false, 250)?;
-            approximate = true;
             (DeviceKind::Gamepad, batteries::dualsense(&buf[..n])?)
         }
         (_, _, 0x84 | 0x85, _) => return None, // UPS and system batteries.
@@ -124,7 +122,7 @@ fn from_hid(d: &DeviceInformation, container: u128) -> Option<Battery> {
     };
     let mut name = [0u16; 128];
     let name = if unsafe { HidD_GetProductString(*h, name.as_mut_ptr().cast(), size_of_val(&name) as u32) } { crate::util::text(&name) } else { d.Name().ok()?.to_string() };
-    (!name.is_empty()).then_some(Battery { name, kind, container, percent, charging, approximate })
+    (!name.is_empty()).then_some(Battery { name, kind, container, percent, charging })
 }
 
 /// Ask only collections declaring Battery Strength or Relative State of Charge.
