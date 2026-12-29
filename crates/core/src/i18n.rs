@@ -1,8 +1,9 @@
 //! English is the source language; the key is the English text itself.
 //!
 //! A language is one file in `lang/` plus one line in `LOCALES`. The file holds `@meta = value` lines (how the language
-//! names its days and months, which plural rule it follows) and `English = translation` lines. Forms of a number
-//! are a line with `one|many` as the key and one form per `|` as the value. The number goes in front, or where a form has `{}`.
+//! names its days and months, which plural rule it follows, whether it is read from right to left) and
+//! `English = translation` lines. Forms of a number are a line with `one|many` as the key and one form per `|` as the value.
+//! The number goes in front, or where a form has `{}`; a form without it beside others that have it says the number itself.
 //!
 //! The `@add_` lines are what somebody writes in that language when they add an appointment or a timer: words or phrases with
 //! commas between them. They are understood next to the English ones.
@@ -40,6 +41,8 @@ enum Rule {
     Lithuanian,
     /// 1 and 21 against the rest, with 11 as the rest.
     Latvian,
+    /// 0, 1, 2, a few (3-10 and 103-110), many (11-99 and 111-199), the rest.
+    Arabic,
 }
 impl Rule {
     fn form(self, n: u64) -> usize {
@@ -65,6 +68,10 @@ impl Rule {
             (Rule::Lithuanian, ..) => 1,
             (Rule::Latvian, 1, t) => (t == 11) as usize,
             (Rule::Latvian, ..) => 1,
+            (Rule::Arabic, ..) if n < 3 => n as usize,
+            (Rule::Arabic, _, 3..=10) => 3,
+            (Rule::Arabic, _, 11..) => 4,
+            (Rule::Arabic, ..) => 5,
         }
     }
     #[cfg(test)]
@@ -74,6 +81,7 @@ impl Rule {
             Rule::OneOther | Rule::French | Rule::Latvian => 2,
             Rule::Czech | Rule::Polish | Rule::EastSlavic | Rule::Romanian | Rule::Lithuanian => 3,
             Rule::Slovenian => 4,
+            Rule::Arabic => 6,
         }
     }
 }
@@ -200,6 +208,10 @@ struct Head {
     /// What Windows calls it, such as `pl`, or `zh-TW` and `zh-HK`. The code, when the file does not say.
     tags: Vec<&'static str>,
     rule: Rule,
+    /// Read from right to left.
+    rtl: bool,
+    /// The first of its ten digits.
+    zero: char,
     decimal_comma: bool,
     /// `{}%`, unless the sign stands elsewhere.
     percent: &'static str,
@@ -247,6 +259,8 @@ impl Head {
             name: "",
             tags: vec![],
             rule: Rule::OneOther,
+            rtl: false,
+            zero: '0',
             decimal_comma: false,
             percent: "{}%",
             colon: ": ",
@@ -276,9 +290,12 @@ impl Head {
                         "slovenian" => Rule::Slovenian,
                         "lithuanian" => Rule::Lithuanian,
                         "latvian" => Rule::Latvian,
+                        "arabic" => Rule::Arabic,
                         _ => Rule::OneOther,
                     }
                 }
+                "direction" => c.rtl = value == "rtl",
+                "digits" => c.zero = value.chars().next().unwrap_or('0'),
                 "decimal" => c.decimal_comma = value == ",",
                 "percent" => c.percent = value,
                 "pair" => c.colon = value.split("{}").nth(1).unwrap_or(c.colon),
@@ -368,7 +385,7 @@ macro_rules! languages {
 // English first, then by name. A new language is added here and gets its file in `lang/`.
 languages!(
     "en" "id" "ca" "cs" "da" "de" "et" "es" "fr" "hr" "it" "lv" "lt" "hu" "nl" "nb" "pl" "pt" "ro" "sk" "sl" "sr" "fi" "sv" "vi" "tr"
-    "el" "bg" "kk" "ru" "uk" "hi" "bn" "th" "ja" "zh-cn" "zh-tw" "ko"
+    "el" "bg" "kk" "ru" "uk" "ar" "fa" "hi" "bn" "th" "ja" "zh-cn" "zh-tw" "ko"
 );
 
 pub fn locales() -> &'static [Locale] {
@@ -421,6 +438,31 @@ pub fn resolve(setting: &str, system: &str) -> &'static str {
 pub fn decimal_comma() -> bool {
     current().head().decimal_comma
 }
+/// Whether the language in use is read from right to left.
+pub fn rtl() -> bool {
+    current().head().rtl
+}
+/// The first of the ten digits it is written with, unless Windows says otherwise.
+pub fn zero() -> char {
+    current().head().zero
+}
+/// Between two things in a row.
+pub fn comma() -> &'static str {
+    if rtl() {
+        "، "
+    } else {
+        ", "
+    }
+}
+/// What belongs together in the order it has, such as `1920 × 1080`, also in the middle of a text that runs the other way.
+pub fn together(s: String) -> String {
+    if rtl() {
+        // Marks that show nothing: what is between them runs from left to right, and what follows does not.
+        format!("\u{200e}{s}\u{200e}\u{200f}")
+    } else {
+        s
+    }
+}
 
 pub fn tr(en: &'static str) -> &'static str {
     current().texts().one.get(en).copied().unwrap_or(en)
@@ -442,9 +484,12 @@ pub fn words() -> Vec<&'static Words> {
 /// `1 file`, `2 files`: the forms of the language are under `one|many` in its file, English is used without them.
 pub fn plural(n: u64, one: &str, many: &str) -> String {
     let c = current();
-    let form = c.texts().forms.get(format!("{one}|{many}").as_str()).and_then(|f| f.get(c.head().rule.form(n)).copied());
+    let forms = c.texts().forms.get(format!("{one}|{many}").as_str());
+    let form = forms.and_then(|f| f.get(c.head().rule.form(n)).copied());
     match form.unwrap_or(if n == 1 { one } else { many }) {
         f if f.contains("{}") => f.replace("{}", &n.to_string()),
+        // "Two windows" is one word in Arabic.
+        f if forms.is_some_and(|all| all.iter().any(|f| f.contains("{}"))) => f.into(),
         f => format!("{n} {f}"),
     }
 }
@@ -474,24 +519,44 @@ pub fn weekday(w: usize) -> &'static str {
 pub fn weekday_short(w: usize) -> &'static str {
     name(|c| &c.days_short, w % 7)
 }
+/// The short one where it stands alone. Persian shortens to a letter, which only says something in a row of seven.
+pub fn weekday_alone(w: usize) -> &'static str {
+    let short = weekday_short(w);
+    if rtl() && short.chars().count() == 1 {
+        weekday(w)
+    } else {
+        short
+    }
+}
 pub fn month(m: u8) -> &'static str {
     name(|c| &c.months_nominative, (m.max(1) as usize - 1) % 12)
 }
 /// `December 2026`.
 pub fn month_year(d: crate::date::Date) -> String {
-    current().head().month_year.replace("{month}", month(d.m)).replace("{year}", &d.y.to_string())
+    month_and_year(month(d.m), &d.y.to_string())
+}
+/// The same with the month and the year of another calendar.
+pub fn month_and_year(month: &str, year: &str) -> String {
+    current().head().month_year.replace("{month}", month).replace("{year}", year)
 }
 /// Polish names of days are written small, but not at the beginning of a line.
 pub fn capital(s: &str) -> String {
     let mut c = s.chars();
     c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str())
 }
+/// The number of the first day of a month in a date: `1`, or `1er` in French.
+pub fn first_day() -> &'static str {
+    current().head().first_day
+}
 /// `Thursday, December 24` / `czwartek, 24 grudnia`.
 pub fn long_date(d: crate::date::Date) -> String {
     let month = name(|c| &c.months, (d.m.max(1) as usize - 1) % 12);
-    let head = current().head();
-    let day = if d.d == 1 { head.first_day.to_string() } else { d.d.to_string() };
-    head.long_date.replace("{weekday}", weekday(d.weekday())).replace("{day}", &day).replace("{month}", month)
+    weekday_and_day(d.weekday(), &d.d.to_string(), month)
+}
+/// The same with the day and the month of another calendar.
+pub fn weekday_and_day(w: usize, day: &str, month: &str) -> String {
+    let day = if day == "1" { first_day() } else { day };
+    current().head().long_date.replace("{weekday}", weekday(w)).replace("{day}", day).replace("{month}", month)
 }
 
 pub fn span(secs: i64) -> String {
@@ -569,6 +634,29 @@ mod tests {
         assert_eq!(language_code(), "en");
     }
     #[test]
+    fn from_right_to_left() {
+        let _g = alone();
+        let d = crate::date::Date::new(2026, 12, 24);
+        set_language("en");
+        assert_eq!((rtl(), zero(), together("4 × 3".into())), (false, '0', "4 × 3".into()));
+        set_language("ar");
+        assert_eq!((rtl(), zero()), (true, '0'), "which digits they are depends on the country");
+        let f = |n| plural(n, "window", "windows");
+        assert_eq!([0, 1, 2, 3, 10, 11, 99].map(f), ["لا نوافذ", "نافذة واحدة", "نافذتان", "3 نوافذ", "10 نوافذ", "11 نافذة", "99 نافذة"].map(String::from));
+        assert_eq!([100, 102, 103, 111, 1000].map(f), ["100 نافذة", "102 نافذة", "103 نوافذ", "111 نافذة", "1000 نافذة"].map(String::from));
+        assert_eq!((long_date(d), month_year(d)), ("الخميس، 24 ديسمبر".into(), "ديسمبر 2026".into()));
+        assert_eq!(crate::date::clock(13 * 60 + 5, false), "1:05 م");
+        set_language("fa");
+        assert_eq!((rtl(), zero()), (true, '۰'));
+        assert_eq!((f(1), f(5)), ("1 پنجره".into(), "5 پنجره".into()));
+        assert_eq!((long_date(d), month_year(d)), ("پنجشنبه، 24 دسامبر".into(), "دسامبر 2026".into()));
+        assert_eq!((weekday_short(5), weekday_alone(5)), ("ش", "شنبه"));
+        assert_eq!(crate::date::clock(0, false), "12:00 ق.ظ");
+        assert_eq!(comma(), "، ");
+        assert_eq!(together("4 × 3".into()), "\u{200e}4 × 3\u{200e}\u{200f}");
+        set_language("en");
+    }
+    #[test]
     fn the_system_language_and_the_choice() {
         assert_eq!(["ru-RU", "pl", "PL_pl", "en-US", "plt-MG", ""].map(detect), ["ru", "pl", "pl", "en", "en", "en"]);
         assert_eq!([resolve("auto", "pl"), resolve("ru", "pl"), resolve("klingon", "pl"), resolve("klingon", "klingon"), resolve("en", "pl")], ["pl", "ru", "pl", "en", "en"]);
@@ -614,6 +702,9 @@ mod tests {
             ("sk-SK", "sk"),
             ("id-ID", "id"),
             ("ca-ES", "ca"),
+            ("ar-SA", "ar"),
+            ("ar-EG", "ar"),
+            ("fa-IR", "fa"),
             ("sw-KE", "en"),
         ];
         for (name, code) in some {
@@ -650,6 +741,8 @@ mod tests {
         set_language("fr");
         assert_eq!([plural(0, "day", "days"), plural(1, "day", "days"), plural(2, "day", "days")], ["0 jour", "1 jour", "2 jours"].map(String::from));
         assert_eq!((long_date(crate::date::Date::new(2027, 1, 1)), pair("Wi-Fi", 1)), ("vendredi 1er janvier".into(), "Wi-Fi\u{a0}: 1".into()));
+        assert_eq!(crate::calendars::Day::read("1|rajab|rajab|1448|1 rajab|1/7/1448").unwrap().full, "1er rajab");
+        assert_eq!(weekday_and_day(4, "1", "farvardin"), "vendredi 1er farvardin");
         set_language("en");
     }
     #[test]

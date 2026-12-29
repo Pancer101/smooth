@@ -3,7 +3,7 @@ use crate::search;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
-use smooth_core::config::{AtRest, Bar, Config, DateShows, Detail, Engine};
+use smooth_core::config::{AtRest, Bar, Calendar, Config, DateShows, Detail, Engine};
 use smooth_core::i18n::tr;
 use smooth_core::jumps;
 use smooth_core::removal::{self, Remove};
@@ -196,6 +196,22 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             let mut v = vec![line(smooth_core::i18n::AUTO, tr("Auto"))];
             v.extend(smooth_core::i18n::locales().iter().map(|l| line(l.code, l.name())));
             v
+        }
+        Menu::Calendar => {
+            let line = |of: Calendar| {
+                i(if st.cfg.general.calendar == of { g::CHECK } else { NONE }, super::settings::calendar_name(of), Act::Set(std::rc::Rc::new(move |c: &mut Config| c.general.calendar = of)))
+            };
+            Calendar::MAIN.map(line).into()
+        }
+        Menu::SecondCalendar => {
+            let line = |of: Calendar| {
+                i(
+                    if st.cfg.general.second_calendar == of { g::CHECK } else { NONE },
+                    super::settings::calendar_name(of),
+                    Act::Set(std::rc::Rc::new(move |c: &mut Config| c.general.second_calendar = of)),
+                )
+            };
+            Calendar::ALL.iter().filter(|of| **of != st.cfg.general.calendar).map(|of| line(*of)).collect()
         }
         Menu::Fonts => {
             let now = st.cfg.look.font.as_str();

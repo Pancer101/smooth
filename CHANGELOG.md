@@ -182,8 +182,16 @@ Not released yet. This is what is in so far; more is on its way.
 - The weather can be that of where you are: Windows is asked once, and only to about a kilometre.
 - A tile in the quick settings for what a second screen shows, as with Win+P (off at first).
 - 22 more languages: Bahasa Indonesia, Català, Dansk, Eesti, Hrvatski, Latviešu, Lietuvių, Nederlands, Norsk bokmål, Română, Slovenčina,
-  Slovenščina, Srpski, Suomi, Svenska, Ελληνικά, Български, Қазақша, Українська, हिन्दी, বাংলা and ไทย. That makes 38. Appointments and
-  timers are understood in each of them.
+  Slovenščina, Srpski, Suomi, Svenska, Ελληνικά, Български, Қазақша, Українська, हिन्दी, বাংলা and ไทย. Appointments and timers are
+  understood in each of them.
+- Smooth speaks Arabic and Persian, which makes 40 languages. In both, everything is laid out from right to left: the bar, all panels, menus
+  and fields. Clocks, codes, pictures and the keys of the player stay as they are.
+- Numbers are written with the digits that Windows uses in your region.
+- Quick entries, timers and sums understand Arabic and Persian words, digits and signs.
+- A second calendar can stand below the days of the month: Persian, Islamic, Hebrew, or the lunar one of China, Vietnam or Korea (Settings →
+  General, off by default). Today is then also named beside the date and in the tip of the clock.
+- Months, days and dates can go by the Persian, Islamic or Hebrew calendar (Settings → General → Calendar). Your appointments keep their
+  dates.
 
 ### Better
 
@@ -281,6 +289,7 @@ Not released yet. This is what is in so far; more is on its way.
 - More ways to say a timer are understood in Russian.
 - The menu of the languages shows all of them side by side.
 - Choices in the settings share their room by what their words need, so that fewer of them are cut.
+- The week begins with the day Windows begins it with in your region, and can also begin on Saturday. What you have chosen before stays.
 
 ### Fixed
 
@@ -372,6 +381,7 @@ Not released yet. This is what is in so far; more is on its way.
 - Volume keys together with Ctrl, Shift or Alt reach the programs that have them as a shortcut again.
 - The menu of a single window no longer offers what belongs to the app whose menu was open before.
 - Buttons and icons in a panel say their names again when the pointer rests on them.
+- Screen readers are told where things are after a list was scrolled.
 - Labels of the tiles in the quick settings lost their end in some languages, although there was room.
 - In several languages long descriptions in the settings were cut.
 - "This evening" is understood in every language: "Film heute Abend um 8:30" is no longer in the morning.

@@ -4,7 +4,7 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_compose::Align;
 use smooth_core::date::{countdown, minutes, part, Part};
-use smooth_core::i18n::{capital, long_date, pair, tr, weekday_short};
+use smooth_core::i18n::{capital, pair, tr, weekday_short};
 use smooth_core::stash::StashKind;
 use smooth_core::{rect, Rect};
 
@@ -40,9 +40,9 @@ fn weeks(st: &State) -> usize {
     if !st.month {
         return 1;
     }
-    let first = smooth_core::date::Date::new(st.day.y, st.day.m, 1);
-    let start = first.week_start(st.cfg.general.week_starts_monday);
-    ((first.days() - start.days()) as usize + first.month_len() as usize).div_ceil(7)
+    let (first, len) = st.month_of(st.day);
+    let start = first.week_start(st.first_day());
+    ((first.days() - start.days() + len) as usize).div_ceil(7)
 }
 
 /// What there is room for.
@@ -150,7 +150,11 @@ pub fn draw(ui: &mut Ui) {
     ui.right(&time, head.cut_right(w), 30.0, 600, c.text);
     head.cut_right(10.0);
     ui.text(&greeting(st), rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
-    ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
+    let mut date = capital(&st.long_date(st.today()));
+    if let Some(d) = st.second(st.today()) {
+        date += &format!(" · {}", d.full);
+    }
+    ui.text(&date, rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
     if parts.media {
         media(ui, a.cut_top(MUSIC));
@@ -326,18 +330,22 @@ fn media(ui: &mut Ui, r: Rect) {
     let mut keys = a.cut_bottom(32.0);
     let now = st.seeking.filter(|(key, _)| *key == t.key).map_or_else(|| t.now(), |(_, p)| p.min(t.duration));
     if t.duration > 0.0 {
-        let whole = countdown(t.duration as i64);
-        let w = ui.p.measure(&whole, 11.5, 400) + 10.0;
+        // A song runs from left to right in every language.
+        let mut ends = [now, t.duration].map(|s| countdown(s as i64));
+        let w = ui.p.measure(&ends[1], 11.5, 400) + 10.0;
+        if st.rtl {
+            ends.reverse();
+        }
         let mut row = a;
-        ui.text(&countdown(now as i64), row.cut_left(w), 11.5, 400, c.dim);
-        ui.right(&whole, row.cut_right(w), 11.5, 400, c.dim);
+        ui.text(&ends[0], row.cut_left(w), 11.5, 400, c.dim);
+        ui.right(&ends[1], row.cut_right(w), 11.5, 400, c.dim);
         let line = row;
         let bar = rect(line.x, line.cy() - 2.0, line.w, 4.0);
         let v = (now / t.duration) as f32;
         ui.p.fill(bar, 2.0, c.track);
-        ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(4.0), 4.0), 2.0, tint);
+        ui.p.fill(ui.fixed(rect(bar.x, bar.y, (bar.w * v).max(4.0), 4.0), bar), 2.0, tint);
         if t.can_seek {
-            ui.p.circle(bar.x + bar.w * v, bar.cy(), 5.0, tint.mix(c.text, 0.3));
+            ui.p.circle(ui.fixed(rect(bar.x + bar.w * v, bar.y, 0.0, 4.0), bar).x, bar.cy(), 5.0, tint.mix(c.text, 0.3));
             let s = ui.spot(line, tr("Position"), 0.0, Act::Slide(Slide::Seek(t.key)));
             s.role = Role::Slider;
             s.glow = None;
@@ -374,7 +382,7 @@ fn loudness(ui: &mut Ui, mut r: Rect, source: &str) {
     ui.p.circle(bar.x + bar.w * v, bar.cy(), 5.0, c.text);
     let spot = ui.spot(line, &pair(tr("Volume"), &name), 0.0, Act::Slide(Slide::App(s.exe.clone())));
     (spot.role, spot.glow, spot.value) = (Role::Slider, None, v);
-    spot.tip = Some(format!("{name}, {}", super::bar::percent(v)));
+    spot.tip = Some(format!("{name}{}{}", smooth_core::i18n::comma(), super::bar::percent(v)));
 }
 
 pub(super) fn transport_keys(
@@ -387,7 +395,8 @@ pub(super) fn transport_keys(
 ) {
     let c = ui.c;
     let m = keys.center(128.0, 32.0);
-    let [p, k, n] = [0.0, 48.0, 96.0].map(|x| rect(m.x + x, m.y, 32.0, 32.0));
+    // They point along the song, so they stay in their order.
+    let [p, k, n] = [0.0, 48.0, 96.0].map(|x| ui.fixed(rect(m.x + x, m.y, 32.0, 32.0), m));
     if let Some(cmd) = prev {
         ui.icon_button(p, g::PREV, tr("Previous"), Act::Media(cmd));
     }
@@ -500,9 +509,9 @@ pub fn body(ui: &mut Ui) {
                 ui.right(&ago(st, i.at), r.cut_right(58.0), 11.5, 400, c.faint);
                 r.cut_right(8.0);
                 if sub.is_empty() {
-                    ui.text(&title, r, 13.0, 400, c.text);
+                    ui.p.verbatim(|| ui.text(&title, r, 13.0, 400, c.text));
                 } else {
-                    ui.text(&title, rect(r.x, r.y + 5.0, r.w, 20.0), 14.0, 600, c.text);
+                    ui.p.verbatim(|| ui.text(&title, rect(r.x, r.y + 5.0, r.w, 20.0), 14.0, 600, c.text));
                     ui.text(&sub, rect(r.x, r.y + 24.0, r.w, 16.0), 11.5, 400, c.dim);
                 }
             }
@@ -588,7 +597,6 @@ pub fn body(ui: &mut Ui) {
 fn calendar(ui: &mut Ui, mut a: Rect, events: usize, fixed: Option<usize>) {
     let (st, c) = (ui.st, ui.c);
     let (whole, weeks) = (fixed.is_some() || st.month, fixed.unwrap_or_else(|| weeks(st)));
-    let monday = st.cfg.general.week_starts_monday;
     let today = st.today();
     ui.out.leaves = Some(rect(a.x, a.y, a.w, 34.0 + 22.0 + weeks as f32 * 40.0));
     let mut head = a.cut_top(34.0);
@@ -598,16 +606,22 @@ fn calendar(ui: &mut Ui, mut a: Rect, events: usize, fixed: Option<usize>) {
     if st.day != today {
         ui.button(head.cut_right(68.0).inset(2.0, 3.0), None, tr("Today"), Kind::Normal, Act::Day(today));
     }
-    let title = smooth_core::i18n::month_year(st.day);
+    let title = st.month_year(st.day);
     let w = ui.p.measure(&title, 14.0, 600) + 34.0;
     let mut t = head.cut_left(w);
     if fixed.is_none() {
         ui.spot(t.inset(-4.0, 3.0), tr("Whole month"), 9.0, Act::Month).role = Role::Toggle(st.month);
         ui.p.icon(if st.month { g::UP } else { g::DOWN }, t.cut_right(20.0), 10.0, c.dim);
+        head.cut_left(8.0);
     }
     ui.text(&title, t, 14.0, 600, c.text);
+    // What the chosen day is called in the second calendar, if that fits.
+    if let Some(d) = st.second(st.day).filter(|d| ui.p.measure(&d.full, 12.0, 400) <= head.w) {
+        ui.text(&d.full, head, 12.0, 400, c.faint);
+    }
 
-    let first = if whole { smooth_core::date::Date::new(st.day.y, st.day.m, 1) } else { st.day }.week_start(monday);
+    let (from, len) = st.month_of(st.day);
+    let first = if whole { from } else { st.day }.week_start(st.first_day());
     let names = a.cut_top(22.0).columns(7, 4.0);
     for (i, r) in names.into_iter().enumerate() {
         ui.center(weekday_short(first.add(i as i64).weekday()).trim_end_matches('.'), r, 11.5, 400, c.faint);
@@ -624,17 +638,38 @@ fn calendar(ui: &mut Ui, mut a: Rect, events: usize, fixed: Option<usize>) {
             }
             let col = if on {
                 c.on_accent
-            } else if whole && d.m != st.day.m {
+            } else if whole && !(0..len).contains(&(d.days() - from.days())) {
                 c.faint
             } else {
                 c.text
             };
-            ui.center(&d.d.to_string(), rect(q.x, q.y - 1.0, q.w, q.h - 4.0), 13.5, 600, col);
+            let mut number = rect(q.x, q.y - 1.0, q.w, q.h - 4.0);
+            let mut dots = q.bottom() - 6.5;
+            let mut detail = String::new();
+            // The day of the second calendar goes between the two, so that the month needs no more room.
+            if let Some(o) = st.second(d) {
+                number.y -= 4.5;
+                dots += 2.5;
+                let color = if on || col == c.faint {
+                    col
+                } else if o.marked(st.cfg.general.second_calendar) {
+                    c.accent
+                } else {
+                    c.dim
+                };
+                // The first of a month says which one it is.
+                let short = if o.first() && ui.p.measure(&o.title, 9.0, 400) <= r.w { &o.title } else { &o.number };
+                ui.center(short, rect(r.x, q.y + 18.0, r.w, 12.0), 9.0, 400, color);
+                detail = o.full.clone();
+            }
+            ui.center(&st.day_number(d), number, 13.5, 600, col);
             let n = st.count(d, 3);
             for k in 0..n {
-                ui.p.circle(q.cx() + (k as f32 - (n as f32 - 1.0) / 2.0) * 5.0, q.bottom() - 6.5, 1.7, if on { c.on_accent } else { c.accent });
+                ui.p.circle(q.cx() + (k as f32 - (n as f32 - 1.0) / 2.0) * 5.0, dots, 1.7, if on { c.on_accent } else { c.accent });
             }
-            ui.spot(q, &long_date(d), 12.0, Act::Day(d)).role = Role::Radio(on);
+            let spot = ui.spot(q, &st.long_date(d), 12.0, Act::Day(d));
+            spot.role = Role::Radio(on);
+            spot.detail = detail;
         }
     }
     a.cut_top(8.0);
