@@ -82,7 +82,7 @@ pub fn panel_owner(w: &What) -> Option<Island> {
         _ => layout::widget_owner(w),
     }
 }
-/// Too large to belong to one island: it floats in the middle, over the bar.
+/// The game cards open along the middle of the bar, regardless of which button opened them.
 pub fn over_the_bar(st: &State, w: &What) -> bool {
     *w == What::Games && st.cfg.games.look != GamesLook::Icons
 }
@@ -113,7 +113,7 @@ pub fn place_of(st: &State, sh: &Shared, ctx: Ctx, p: &Panel, apps: Option<Rect>
             r
         }
         What::Folder(..) => layout::popover(st, ctx, p.from, s),
-        w if over_the_bar(st, w) => layout::middle(ctx, s),
+        w if over_the_bar(st, w) => layout::popover(st, ctx, rect(0.0, 0.0, ctx.w, ctx.h), s),
         What::Settings(_) => layout::aside(ctx, s, st.settings_at).0,
         What::Switcher if st.cfg.switcher.place == SwitcherAt::Bar => {
             let (edge, screen) = (st.cfg.bar.edge, (ctx.w, ctx.h));
@@ -2074,6 +2074,25 @@ mod tests {
         // If the preview device is lost (`shown == false`), a refresh schedules recovery immediately.
         assert_eq!(plan_thumbs(&a, false, None, &[], t0 + Duration::from_secs(5), delay), ThumbPlan::Wait(t0 + Duration::from_secs(5) + delay));
         assert_eq!(plan_thumbs(&[], false, Some(t0 + delay), &a, t0, delay), ThumbPlan::Clear);
+    }
+    #[test]
+    fn game_cards_open_at_the_bar_even_when_launched_off_centre() {
+        let sh = Gfx::fonts().unwrap();
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
+        let panel = Panel { what: What::Games, monitor: 0, from: rect(72.0, 40.0, 32.0, 32.0) };
+        let screen = (ctx.w, ctx.h);
+        for edge in [Edge::Bottom, Edge::Top, Edge::Left, Edge::Right] {
+            st.cfg.bar.edge = edge;
+            let other = layout::popover(&st, ctx, panel.from, (200.0, 120.0));
+            for mode in [GamesLook::Wall, GamesLook::Spotlight, GamesLook::Carousel] {
+                st.cfg.games.look = mode;
+                let seat = edge.seat(screen, place_of(&st, &sh, ctx, &panel, None));
+                assert_eq!(seat.off, edge.seat(screen, other).off, "{edge:?} {mode:?}");
+                assert_eq!(seat.middle(), edge.turn(screen).0 / 2.0, "{edge:?} {mode:?}");
+            }
+        }
     }
     #[test]
     fn floating_panels_leave_their_islands_in_place() {
