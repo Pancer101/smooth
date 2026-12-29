@@ -91,7 +91,7 @@ pub fn run(args: &[String]) -> Result<()> {
             eprintln!("unknown view: {name}");
             std::process::exit(2);
         };
-        // The pill is as wide as before somebody pointed at it.
+        // Measure the resting width before expanding the music controls.
         if let Some(k) = st.keys.take() {
             let ctx = Ctx { apps: 0, monitor: k.monitor, w: 1920.0, h: 1080.0 };
             st.keys = Some(Keys { width: views::bar::size(&st, &gfx.shared, ctx, Island::Pill).0, ..k });
@@ -518,7 +518,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     "code" => {}
                     "music-line" => st.cfg.pill.progress = true,
                     "music-lyrics" => sing(st),
-                    "music-keys" => st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false }),
+                    "music-keys" | "music-radio" => {
+                        if mode == "music-radio" {
+                            st.track.as_mut()?.can_prev = false;
+                        }
+                        st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false });
+                    }
                     "music-long" => {
                         st.track.as_mut()?.title = "Northern Lights over the Old Harbour".into();
                         st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false });

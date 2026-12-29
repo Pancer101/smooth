@@ -425,7 +425,7 @@ fn mask_key() -> bool {
     taken
 }
 
-fn press(v: VIRTUAL_KEY, up: bool) -> INPUT {
+pub(crate) fn press(v: VIRTUAL_KEY, up: bool) -> INPUT {
     let mut flags = if up { KEYEVENTF_KEYUP } else { Default::default() };
     if matches!(v, VK_LEFT | VK_RIGHT | VK_LWIN) {
         // Without this the arrows are those of the number pad.

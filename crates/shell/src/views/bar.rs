@@ -976,6 +976,7 @@ pub fn shot_place(st: &State) -> Option<Rect> {
 /// How wide a key of the music is, and what is before the title.
 const KEY: f32 = 30.0;
 const COVER: f32 = 48.0;
+const WAVE_SPACE: f32 = 14.0 + 26.0 + 16.0;
 
 fn song(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect) {
     let c = ui.c;
@@ -1107,32 +1108,19 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                 f.gap(16.0);
                 return;
             };
-            // The keys take the place of the wave, and what else they need from the title. If too little is left of that, all of it.
-            let room = keys.width - COVER;
-            let left = room - 3.0 * KEY - 14.0;
-            let step = if left >= 84.0 {
-                f.add(left, |ui, r| song(ui, st, t, r));
-                f.gap(6.0);
-                KEY
-            } else {
-                let step = ((room - 8.0) / 3.0).clamp(KEY, KEY + 10.0);
-                f.gap(((room - 8.0 - 3.0 * step) / 2.0).max(0.0));
-                step
-            };
+            // Keep the title's resting width across songs so the keys stay under the pointer.
+            let title = (keys.width - COVER - WAVE_SPACE).max(0.0);
+            f.add(title, |ui, r| song(ui, st, t, r));
             let play = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
-            for (can, glyph, label, cmd) in [(t.can_prev, g::PREV, tr("Previous"), Cmd::Prev), (true, play.0, play.1, Cmd::Toggle), (t.can_next, g::NEXT, tr("Next"), Cmd::Next)] {
-                f.add(step, |ui, r| {
-                    let r = r.center(30.0, 30.0);
-                    if can {
-                        ui.icon_button(r, glyph, label, Act::Media(cmd));
-                    } else {
-                        // It keeps its place, so that the others keep theirs.
-                        ui.p.icon(glyph, r, 15.0, c.faint);
-                        ui.spot(r, label, 0.0, Act::None).glow = None;
-                    }
+            let buttons = [(t.can_prev, g::PREV, tr("Previous"), Cmd::Prev), (true, play.0, play.1, Cmd::Toggle), (t.can_next, g::NEXT, tr("Next"), Cmd::Next)];
+            let gap = if !t.can_prev && !t.can_next { (WAVE_SPACE - KEY) / 2.0 } else { 8.0 };
+            f.gap(gap);
+            for (_, glyph, label, cmd) in buttons.into_iter().filter(|b| b.0) {
+                f.add(KEY, |ui, r| {
+                    ui.icon_button(r.center(KEY, KEY), glyph, label, Act::Media(cmd));
                 });
             }
-            f.x = keys.width;
+            f.gap(gap);
         }
         Pill::Timer => {
             let Some(t) = &st.timer else { return };
@@ -1363,6 +1351,24 @@ mod tests {
         use super::*;
         let st = State::new(Default::default(), plain());
         assert!(matches!(whole(&st, Island::ShowDesktop, 0), Some((_, Act::ShowDesktop))));
+    }
+
+    #[test]
+    fn hover_keeps_the_song_and_only_grows_the_pill_on_its_screen() {
+        use super::*;
+        let fonts = smooth_compose::Gfx::fonts().unwrap();
+        let mut st = State::new(Default::default(), plain());
+        st.track = Some(crate::state::tests::track("player", true));
+        let width = |st: &State, monitor| size(st, &fonts, Ctx { apps: 0, monitor, w: 1920.0, h: 1080.0 }, Island::Pill).0;
+        let rest = width(&st, 1);
+        st.keys = Some(Keys { monitor: 1, width: rest, hold: false });
+        assert_eq!((width(&st, 1), width(&st, 2)), (rest + 50.0, rest));
+        st.track.as_mut().unwrap().title = "A much longer title for the next song".into();
+        assert_eq!(width(&st, 1), rest + 50.0);
+        st.track.as_mut().unwrap().can_prev = false;
+        assert_eq!(width(&st, 1), rest + 20.0);
+        st.track.as_mut().unwrap().can_next = false;
+        assert_eq!(width(&st, 1), rest);
     }
 
     #[test]

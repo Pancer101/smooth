@@ -10,6 +10,7 @@ use smooth_core::{rect, Rect};
 
 const W: f32 = 456.0;
 const PAD: f32 = 18.0;
+const MUSIC: f32 = 12.0 + 38.0 + 24.0 + 32.0 + 12.0;
 /// The list under the tabs, with three notifications in it, and with six.
 const LIST: f32 = 186.0;
 const LIST_MOST: f32 = 406.0;
@@ -56,7 +57,7 @@ impl Parts {
     fn height(&self, st: &State, weeks: usize) -> f32 {
         let mut y = PAD + 50.0 + 12.0;
         if self.media {
-            y += 116.0 + 10.0;
+            y += MUSIC + 10.0;
         }
         if self.timer {
             y += 52.0 + 10.0;
@@ -109,11 +110,11 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
 }
 
 pub fn player_size(st: &State) -> (f32, f32) {
-    (W, PAD * 2.0 + 116.0 + if tab(st) == Some(Tab::Lyrics) { 10.0 + LIST } else { 0.0 })
+    (W, PAD * 2.0 + MUSIC + if tab(st) == Some(Tab::Lyrics) { 10.0 + LIST } else { 0.0 })
 }
 pub fn draw_player(ui: &mut Ui) {
     let mut a = ui.p.area().inset(PAD, PAD);
-    media(ui, a.cut_top(116.0));
+    media(ui, a.cut_top(MUSIC));
     a.cut_top(10.0);
     if tab(ui.st) == Some(Tab::Lyrics) {
         match rows(ui.st, Tab::Lyrics) {
@@ -152,7 +153,7 @@ pub fn draw(ui: &mut Ui) {
     ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
     if parts.media {
-        media(ui, a.cut_top(116.0));
+        media(ui, a.cut_top(MUSIC));
         a.cut_top(10.0);
     }
     if parts.timer {
@@ -258,7 +259,7 @@ fn media(ui: &mut Ui, r: Rect) {
     });
     ui.wash(r, 18.0, tint, 0.07);
     let mut a = r.inset(12.0, 12.0);
-    let cover = a.cut_left(92.0);
+    let cover = a.cut_left(a.h);
     match &st.cover {
         Some(k) => ui.p.image(&k.1, cover, 13.0, 1.0),
         None => {
@@ -271,14 +272,14 @@ fn media(ui: &mut Ui, r: Rect) {
         s.detail = t.title.clone();
     }
     a.cut_left(14.0);
-    let mut top = a.cut_top(40.0);
+    let mut top = a.cut_top(38.0);
     if t.sources > 1 {
         // With a dot for each, one goes straight to the right one. A long row of them says nothing.
         let dots = if t.sources <= 5 { t.sources } else { 0 };
         let b = top.cut_right((dots as f32 * 13.0).max(30.0));
         ui.icon_button(rect(b.cx() - 14.0, b.y - 3.0, 28.0, 28.0), g::CAST, tr("Another player"), Act::Media(Cmd::Source(t.source.map_or(0, |i| (i + 1) % t.sources))));
         for i in 0..dots {
-            let r = rect(b.cx() + (i as f32 - dots as f32 / 2.0) * 13.0, b.y + 25.0, 13.0, 15.0);
+            let r = rect(b.cx() + (i as f32 - dots as f32 / 2.0) * 13.0, b.y + 23.0, 13.0, 15.0);
             let on = t.source == Some(i);
             ui.p.circle(r.cx(), r.cy(), if on { 3.0 } else { 2.5 }, if on { c.text } else { c.faint });
             let who = st.players.get(i).filter(|_| st.players.len() == t.sources).map(|p| player_name(st, &p.app));
@@ -327,7 +328,7 @@ fn media(ui: &mut Ui, r: Rect) {
     if t.duration > 0.0 {
         let whole = countdown(t.duration as i64);
         let w = ui.p.measure(&whole, 11.5, 400) + 10.0;
-        let mut row = rect(a.x, a.y + 3.0, a.w, 14.0);
+        let mut row = a;
         ui.text(&countdown(now as i64), row.cut_left(w), 11.5, 400, c.dim);
         ui.right(&whole, row.cut_right(w), 11.5, 400, c.dim);
         let line = row;

@@ -519,7 +519,7 @@ pub struct Shot {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Keys {
     pub monitor: isize,
-    /// How wide it was. It stays that way, or the keys would run away from the pointer with the next song.
+    /// Resting width, used to keep the space for the title stable across songs during hover.
     pub width: f32,
     /// Paused with them: the music stays, whatever else there is to show, so that it can go on.
     pub hold: bool,

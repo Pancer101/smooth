@@ -12,7 +12,36 @@ pub fn seconds(label: &str) -> Option<f64> {
     parts.next().is_none().then_some(secs as f64)
 }
 
-/// The Store player rounds its slider to a percentage and reports whole seconds.
+/// A player can deliver old timeline events even after reporting a successful
+/// seek. Keep the requested clock running until the next reliable sample.
+pub struct SeekClock {
+    key: u64,
+    position: f64,
+    playing: bool,
+    at: Instant,
+    until: Instant,
+}
+
+impl SeekClock {
+    pub fn new(key: u64, position: f64, playing: bool, at: Instant) -> Self {
+        Self { key, position, playing, at, until: at + Duration::from_millis(1500) }
+    }
+
+    /// Return the display position and time left before a final read. Moving
+    /// the anchor on pause or resume must never extend the original deadline.
+    pub fn sample(&mut self, key: u64, position: f64, playing: bool, at: Instant) -> Option<(f64, Duration)> {
+        if self.key != key || at >= self.until {
+            return None;
+        }
+        let expected = self.position + if self.playing { at.saturating_duration_since(self.at).as_secs_f64() } else { 0.0 };
+        self.position = if (position - expected).abs() < 1.5 { position } else { expected };
+        self.at = at;
+        self.playing = playing;
+        Some((self.position, self.until - at))
+    }
+}
+
+/// The Store player reports whole seconds and may update its clock late.
 /// Only retry a missed click if the clock is still on its original trajectory.
 #[derive(Debug, PartialEq)]
 pub enum SeekProgress {
@@ -30,12 +59,6 @@ pub fn seek_progress(duration: f64, target: f64, before: f64, after: f64, playin
     } else {
         SeekProgress::MovedElsewhere
     }
-}
-
-/// The rail grows vertically on hover. A change to its height is harmless
-/// while the same pixel still sits inside it at the same percentage.
-pub fn same_seek_point(start: (i32, i32), current: (i32, i32), y: i32, top: i32, bottom: i32) -> bool {
-    start == current && (top..bottom).contains(&y)
 }
 
 /// The Store player exposes a whole-second clock and no track ID. Two releases
@@ -137,6 +160,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn late_clock_updates_do_not_undo_a_seek() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut clock = SeekClock::new(1, 50.0, true, start);
+        assert_eq!(clock.sample(1, 5.0, true, at(250)), Some((50.25, Duration::from_millis(1250))));
+        assert_eq!(clock.sample(1, 50.75, false, at(500)).unwrap().0, 50.75);
+        assert_eq!(clock.sample(1, 6.0, true, at(1000)).unwrap().0, 50.75);
+        assert_eq!(clock.sample(1, 6.0, true, at(1250)).unwrap().0, 51.0);
+        assert_eq!(clock.sample(1, 7.0, true, at(1500)), None);
+    }
+
+    #[test]
+    fn a_seek_belongs_only_to_the_current_track() {
+        let at = Instant::now();
+        let mut clock = SeekClock::new(4, 90.0, false, at);
+        assert_eq!(clock.sample(4, 30.0, false, at).unwrap().0, 90.0);
+        assert_eq!(clock.sample(5, 0.0, true, at), None);
+    }
+
+    #[test]
     fn player_clocks() {
         assert_eq!(seconds("1:18"), Some(78.0));
         assert_eq!(seconds(" 3:49 "), Some(229.0));
@@ -145,17 +188,6 @@ mod tests {
         for bad in ["", "1", "-1:12", "2:4", "1:60", "a:00", "1:01:00:00", "4294967295:00"] {
             assert_eq!(seconds(bad), None);
         }
-    }
-
-    #[test]
-    fn seeking_does_not_wait_for_the_hover_animation() {
-        let rail = (712, 1912);
-        assert!(same_seek_point(rail, rail, 921, 915, 927));
-        assert!(same_seek_point(rail, rail, 921, 915, 935));
-        assert!(!same_seek_point(rail, (714, 1914), 921, 915, 927));
-        assert!(!same_seek_point(rail, (712, 2012), 921, 915, 927));
-        assert!(!same_seek_point(rail, rail, 921, 922, 935));
-        assert!(!same_seek_point(rail, rail, 921, 909, 921));
     }
 
     #[test]
