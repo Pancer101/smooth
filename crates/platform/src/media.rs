@@ -10,6 +10,7 @@ use windows::Media::Control::*;
 use windows::Storage::Streams::*;
 
 mod yandex;
+pub(crate) use yandex::seek_popup;
 pub use yandex::{recover_player, returning_to};
 
 type Session = GlobalSystemMediaTransportControlsSession;

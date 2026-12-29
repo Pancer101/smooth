@@ -14,6 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 mod mask;
 pub use mask::recover_player;
+pub(crate) use mask::seek_popup;
 
 // Only the media worker borrows focus, for one explicit seek at a time.
 static RETURN_TO: AtomicIsize = AtomicIsize::new(0);
@@ -106,6 +107,16 @@ impl Focus {
             if WindowFromPoint(point) == self.previous && wins::pid(self.previous) == std::process::id() && wins::is_topmost(util::id(self.previous)) {
                 self.lowered |= self.reorder(HWND_BOTTOM);
             }
+            // A transparent overlay can follow the player to the front. Raise
+            // only the masked frame within its normal z-order band. The hit
+            // must still resolve to the actual slider before sending input.
+            let above = WindowFromPoint(point);
+            if self.mask.is_some() && !above.is_invalid() && GetAncestor(above, GA_ROOT) != self.player {
+                let style = WINDOW_EX_STYLE(GetWindowLongW(above, GWL_EXSTYLE) as u32);
+                if style.contains(WS_EX_LAYERED | WS_EX_TRANSPARENT) && !style.contains(WS_EX_TOPMOST) {
+                    let _ = SetWindowPos(self.player, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                }
+            }
         }
     }
 
@@ -196,6 +207,7 @@ impl Reader {
             if strip.time.map(|(_, total)| total) != Some(track.duration) {
                 return None;
             }
+            let _tip;
             unsafe {
                 let r = slider.CurrentBoundingRectangle().ok()?;
                 let (width, height) = (r.right - r.left, r.bottom - r.top);
@@ -222,6 +234,9 @@ impl Reader {
                 if !same_seek_point((r.left, r.right), (now.left, now.right), point.y, now.top, now.bottom) {
                     continue;
                 }
+                // The time label belongs to a separate XAML popup. Keep the
+                // guard armed until the player has returned focus.
+                _tip = mask::SliderTip::arm(core);
                 if !click(core, player, point) {
                     return None;
                 }

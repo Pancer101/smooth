@@ -13,6 +13,7 @@ use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::FindWindowExW;
 
 mod seek;
+pub(crate) use seek::seek_popup;
 pub use seek::{recover_player, returning_to};
 
 pub(super) const APP: &str = "A025C540.Yandex.Music_vfvw9svesycw6!App";

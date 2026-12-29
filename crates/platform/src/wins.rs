@@ -47,7 +47,7 @@ pub struct Lister {
     owners: RefCell<HashMap<isize, Owner>>,
 }
 
-fn class(h: HWND) -> String {
+pub(crate) fn class(h: HWND) -> String {
     let mut b = [0u16; 128];
     let n = unsafe { GetClassNameW(h, &mut b) };
     String::from_utf16_lossy(&b[..n.max(0) as usize])
@@ -1265,7 +1265,9 @@ pub fn watch(post: Post<Change>) {
                     Change::Moved
                 }
             }
+            EVENT_OBJECT_CREATE => return crate::media::seek_popup(h, true),
             EVENT_OBJECT_HIDE => {
+                crate::media::seek_popup(h, false);
                 // Closing this window hides it to the tray without destroying
                 // its HWND. Refresh ownership before it can be shown again.
                 if !compact_frame(id(h)) {
@@ -1274,6 +1276,7 @@ pub fn watch(post: Post<Change>) {
                 Change::List
             }
             EVENT_OBJECT_SHOW => {
+                crate::media::seek_popup(h, true);
                 let name = class(h);
                 if name == ISLAND && is_bubble(h) {
                     return tell(Change::Bubble(id(h)));
@@ -1333,6 +1336,7 @@ pub fn watch(post: Post<Change>) {
             (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
             (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND),
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            (EVENT_OBJECT_CREATE, EVENT_OBJECT_CREATE),
             (EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE),
             (EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE),
         ] {

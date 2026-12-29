@@ -165,9 +165,15 @@ Smooth temporarily gives a minimised or covered player an empty window region an
 restore animation. For a minimised player, this preparation can begin on pointer down without
 taking focus. It expires after one second and never seeks on its own. On release, Smooth exposes
 just the target pixel, checks the song, duration and slider at that point, and clicks the percentage
-on the rail. A hover animation can change the rail's height without changing the target. Smooth
-returns focus and restores the window state once the thumb responds or after a short timeout.
-The watcher can remove a leftover region after a crash.
+on the rail. A hover animation can change the rail's height without changing the target. If a
+transparent overlay covers the point, Smooth can raise the masked frame within its normal window
+group and must verify the hit again. Smooth returns focus and restores the window state once the
+thumb responds or after a short timeout.
+
+The slider's time label is a separate XAML popup. During the simulated click the window watcher
+can mask one small, non-activating popup created by the player's UI thread and owned by its frame.
+The mask stays until the popup hides, even if Smooth has already regained focus. The watcher can
+remove leftover regions after a crash.
 
 The card keeps the requested time while the media worker checks the player's clock in the background.
 New commands can interrupt those checks. A late clock update from an earlier click cannot overwrite
