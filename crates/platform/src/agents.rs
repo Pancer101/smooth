@@ -21,7 +21,9 @@ use std::time::{Duration, Instant};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
+mod live;
 mod reviews;
+pub use live::Monitor;
 
 /// The folder of T3 Code.
 pub fn root() -> Option<PathBuf> {
@@ -323,19 +325,17 @@ fn claude_home() -> Option<PathBuf> {
 }
 
 /// Scan recent standalone and IDE sessions across Claude Code, Codex, Copilot, Gemini, VS Code, and Antigravity.
-fn read_standalone(skip_sessions: &HashSet<String>, copilot: bool) -> Vec<Agent> {
+fn other_sessions(skip_sessions: &HashSet<String>, copilot: bool, pids: &LivePids) -> Vec<Agent> {
     let ts = now();
     let cutoff = ts - PANEL_RECENT;
-    let pids = live_standalone_pids();
     let mut out = Vec::new();
-    out.extend(scan_claude(cutoff, ts, &pids, skip_sessions));
-    out.extend(scan_codex(cutoff, ts, pids.codex, skip_sessions));
+    out.extend(scan_claude(cutoff, ts, pids, skip_sessions));
     if copilot {
         out.extend(scan_copilot(cutoff, ts, pids.copilot, skip_sessions));
     }
     out.extend(scan_gemini(cutoff, ts, pids.gemini, skip_sessions));
     out.extend(scan_vscode(cutoff, ts, pids.code, skip_sessions));
-    out.extend(scan_antigravity(cutoff, ts, &pids, skip_sessions));
+    out.extend(scan_antigravity(cutoff, ts, pids, skip_sessions));
     out
 }
 
@@ -386,14 +386,15 @@ const CODEX_RECENT: &CStr = c"SELECT id, rollout_path, updated_at FROM threads
     WHERE archived = 0 AND updated_at >= ?1 ORDER BY updated_at DESC LIMIT 12";
 
 // Desktop read receipts belong to conversations, independently of Windows toasts.
-// Always include unread results, even if they fell outside the recent rollout scan.
+// Check the date and small set of unread ids before loading titles and paths
+// for thousands of old threads. Keep unread results of any age.
 const CODEX_THREADS: &CStr = c"
     SELECT t.id, t.rollout_path, t.updated_at,
            CASE WHEN r.thread_id IS NOT NULL THEN r.first_unread_turn IS NOT NULL END,
            substr(t.title, 1, 160), t.cwd
     FROM threads t LEFT JOIN thread_read_receipts r ON r.thread_id = t.id
-    WHERE t.archived = 0 AND (t.thread_source IS NULL OR t.thread_source = 'user')
-      AND (t.updated_at >= ?1 OR r.first_unread_turn IS NOT NULL)
+    WHERE (t.updated_at >= ?1 OR t.id IN (SELECT thread_id FROM thread_read_receipts WHERE first_unread_turn IS NOT NULL))
+      AND NOT t.archived AND (t.thread_source IS NULL OR t.thread_source = 'user')
     ORDER BY t.updated_at DESC";
 const CODEX_TURN: &CStr = c"SELECT status, started_at FROM thread_turns WHERE thread_id = ?1 ORDER BY rollout_ordinal DESC LIMIT 1";
 const CODEX_CURSOR: &CStr = c"SELECT next_rollout_byte_offset FROM thread_history_projection_state WHERE thread_id = ?1";
@@ -910,14 +911,7 @@ fn scan_antigravity(cutoff: i64, ts: i64, pids: &LivePids, skip: &HashSet<String
 /// The pill already watches Copilot when its own notifications are on.
 /// T3 sessions are tracked separately and can also appear in CLI histories.
 pub fn outside(copilot: bool) -> Vec<Agent> {
-    let ids = root().and_then(|r| read(&r)).unwrap_or_default().into_iter().flat_map(|r| [r.id, r.session_id]).filter(|s| !s.is_empty()).collect();
-    let mut rows = agents::merge(Vec::new(), read_standalone(&ids, copilot), &ids);
-    if rows.iter().any(|a| matches!(a.source, Source::Standalone { codex: true, .. })) {
-        if let Some(index) = codex_index() {
-            agents::apply_codex_titles(&mut rows, &index);
-        }
-    }
-    rows
+    live::Sessions::read(copilot).with_codex()
 }
 
 /// The files in which T3 Code keeps the state of its providers, one for each. `None` when it has not been used on this
