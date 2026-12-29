@@ -1123,7 +1123,8 @@ impl App {
             Msg::Notes(e) => self.notes(e),
             Msg::Windows(wins::Change::QtPopup(popup)) => {
                 if let Some(reader) = &self.to.telegram {
-                    reader.shown(popup);
+                    let replace = !self.run.trial && !self.run.hands_off && self.failed == 0 && !self.screens.is_empty();
+                    reader.shown(popup, replace);
                 }
             }
             Msg::Telegram(preview) => {

@@ -373,7 +373,7 @@ Type a sum to calculate it, “timer 10” to start a timer, “yt”, “gh”,
 Do not disturb = Ne zavarjanak
 New ones wait quietly in the home panel = Az újak csendben várnak a kezdőpanelen
 Show in the pill = Megjelenítés a pirulában
-Recognize text in Telegram pop-ups on this device = A Telegram felugró értesítéseinek szövegfelismerése ezen az eszközön
+Show Telegram pop-ups only in Smooth. Text is recognized on this device. = A Telegram értesítései csak a Smoothban jelennek meg. A szövegfelismerés az eszközön fut.
 New message = Új üzenet
 Notification island = Értesítési sziget
 Animated island at the top of the screen = Animált sziget a képernyő tetején

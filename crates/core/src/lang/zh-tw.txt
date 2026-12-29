@@ -375,7 +375,7 @@ Type a sum to calculate it, “timer 10” to start a timer, “yt”, “gh”,
 Do not disturb = 請勿打擾
 New ones wait quietly in the home panel = 新通知會靜靜留在首頁
 Show in the pill = 在膠囊列中顯示
-Recognize text in Telegram pop-ups on this device = 在此裝置上辨識 Telegram 彈出通知中的文字
+Show Telegram pop-ups only in Smooth. Text is recognized on this device. = 僅在 Smooth 中顯示 Telegram 彈出通知。文字辨識在此裝置上完成。
 New message = 新訊息
 Notification island = 通知島
 Animated island at the top of the screen = 螢幕頂部的動畫通知島
