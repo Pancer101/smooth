@@ -544,11 +544,44 @@ pub fn sender_icon(id: &str) -> Option<Pixels> {
     let path = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().find_map(|root| reg_text(root, &key, "IconUri"))?;
     image::load(&path, 128).ok()
 }
+fn steam_program_icon(app: &str, px: i32) -> Option<Pixels> {
+    use smooth_core::feeds::vdf;
+    let manifest = format!("steamapps/appmanifest_{app}.acf");
+    steam_libs().into_iter().find_map(|lib| {
+        let text = std::fs::read_to_string(lib.join(&manifest)).ok()?;
+        let dir = *vdf(&text, "installdir").first()?;
+        if Path::new(dir).file_name()? != dir {
+            return None;
+        }
+        let name = *vdf(&text, "name").first()?;
+        let files = std::fs::read_dir(lib.join("steamapps/common").join(dir)).ok()?;
+        let exe = files.flatten().map(|f| f.path()).find(|p| steam_program(p, name))?;
+        in_file(&HSTRING::from(exe.to_string_lossy().replace('/', "\\")), 0, px)
+    })
+}
+fn steam_program(file: &Path, name: &str) -> bool {
+    let key = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    if !file.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+        return false;
+    }
+    let name = key(name);
+    !name.is_empty() && file.file_stem().and_then(|s| s.to_str()).is_some_and(|s| key(s) == name)
+}
 fn steam_icon(app: &str, px: i32) -> Option<Pixels> {
-    // The picture in the library is a flat one, where the ground of the icon has become black.
-    let own = LISTS.into_iter().find_map(|(root, list)| reg_text(root, &format!(r"{list}\Steam App {app}"), "DisplayIcon"));
-    let own = own.filter(|f| Path::new(f).is_absolute() && f.to_lowercase().ends_with(".ico"));
-    if let Some(p) = own.and_then(|f| in_file(&HSTRING::from(f), 0, px)) {
+    if app.is_empty() || !app.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // The library thumbnail is a small, flattened JPEG. Steam registers the original
+    // Windows icon by app id, even when the shortcut is missing from Start.
+    let registered = LISTS.into_iter().find_map(|(hive, list)| {
+        let value = reg_text(hive, &format!(r"{list}\Steam App {app}"), "DisplayIcon")?;
+        let file = removal::icon_path(&value);
+        if !Path::new(file).is_absolute() || !Path::new(file).extension()?.eq_ignore_ascii_case("ico") {
+            return None;
+        }
+        in_file(&HSTRING::from(file), 0, px)
+    });
+    if let Some(p) = registered.or_else(|| steam_program_icon(app, px)) {
         return Some(image::trim(p));
     }
     let root = PathBuf::from(reg_text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath")?);
@@ -952,6 +985,23 @@ pub fn watch(post: Post<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn steam_fallback_matches_only_the_game_program() {
+        assert!(steam_program(Path::new("DuckGame.EXE"), "Duck Game"));
+        assert!(steam_program(Path::new("REPO.exe"), "R.E.P.O."));
+        assert!(!steam_program(Path::new("DuckGame.exe.bak"), "Duck Game"));
+        assert!(!steam_program(Path::new("DuckGameSetup.exe"), "Duck Game"));
+        assert!(!steam_program(Path::new("UnityCrashHandler64.exe"), "Duck Game"));
+        assert!(!steam_program(Path::new("---.exe"), "..."));
+    }
+    #[test]
+    fn steam_icon_preserves_transparency() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\shell\res\smooth.ico");
+        let p = in_file(&HSTRING::from(file.as_os_str()), 0, 64).unwrap();
+        let pixels = p.bgra.as_chunks::<4>().0;
+        assert!(pixels.iter().any(|q| q[3] == 0));
+        assert!(pixels.iter().any(|q| q[3] == 255));
+    }
     #[test]
     fn reads_the_number_of_a_class() {
         let g = GUID::from_u128(0x849d5497_0c74_4be8_a4e0_6f1b2a4f2c11);

@@ -32,12 +32,13 @@ pub enum Remove {
 fn path(s: &str) -> String {
     s.trim().trim_matches('"').replace('/', "\\").trim_end_matches('\\').to_lowercase()
 }
-/// `C:\Apps\Mail\mail.exe,0` → the path without the number of the icon.
-fn icon(s: &str) -> String {
-    match s.rsplit_once(',') {
-        Some((p, n)) if n.trim().parse::<i32>().is_ok() => path(p),
-        _ => path(s),
-    }
+/// Path in a Windows DisplayIcon entry, without quotes or the optional icon index.
+pub fn icon_path(s: &str) -> &str {
+    let file = match s.rsplit_once(',') {
+        Some((p, n)) if n.trim().parse::<i32>().is_ok() => p,
+        _ => s,
+    };
+    file.trim().trim_matches('"')
 }
 fn inside(file: &str, folder: &str) -> bool {
     file.strip_prefix(folder).is_some_and(|r| r.starts_with('\\'))
@@ -118,7 +119,7 @@ impl Entries {
         let known = |entry: Entry| {
             let tool = path(&split(&entry.command, |_| true).0);
             let home = tool.rsplit_once('\\').map_or("", |t| t.0).to_string();
-            Known { name: plain(&entry.name), place: path(&entry.place), icon: icon(&entry.icon), home, vague: false, entry }
+            Known { name: plain(&entry.name), place: path(&entry.place), icon: path(icon_path(&entry.icon)), home, vague: false, entry }
         };
         let mut v: Vec<Known> = list.into_iter().map(known).collect();
         for i in 0..v.len() {
@@ -201,6 +202,12 @@ mod tests {
     }
     fn found(l: &[Entry], name: &str, file: &str) -> Option<&'static str> {
         Entries::new(l.to_vec()).find(name, file).map(|e| &*e.name.clone().leak())
+    }
+    #[test]
+    fn display_icon_keeps_the_file_name() {
+        assert_eq!(icon_path(r#""D:\Steam Games\a,b.ico", 0"#), r"D:\Steam Games\a,b.ico");
+        assert_eq!(icon_path(r"C:\Apps\Mail.exe,-42"), r"C:\Apps\Mail.exe");
+        assert_eq!(icon_path(r"D:\Games\Studio, Inc.ico"), r"D:\Games\Studio, Inc.ico");
     }
     #[test]
     fn by_name_icon_and_place() {
