@@ -117,8 +117,9 @@ Click it to show the desktop and click again to bring your windows back. Drag it
 
 Turn on *Settings → Bar → Islands → Device batteries* to see the charge of connected peripherals.
 Click the island for names, percentages and a refresh button. Select a mouse to open
-*Bluetooth & devices → Mouse* in Windows Settings. Headphones and speakers open their sound output
-settings. Other devices open their Windows properties or the corresponding settings page if Windows
+*Bluetooth & devices → Mouse* in Windows Settings. Select a gamepad to open *Game Controllers*
+(`joy.cpl`). Headphones and speakers open their sound output settings.
+Other devices open their Windows properties or the corresponding settings page if Windows
 supplies no device ID. With more than three devices the bar shows the three lowest levels.
 Some controllers report charge in steps, so their percentages are estimates. Devices that supply no reading are left out.
 Smooth reads Bluetooth and game controller levels from Windows, standard HID battery reports and selected

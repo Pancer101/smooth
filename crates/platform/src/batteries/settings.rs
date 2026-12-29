@@ -11,8 +11,8 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 pub fn open_settings(kind: DeviceKind, container: u128) {
     std::thread::spawn(move || unsafe {
         if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() {
-            // Windows keeps pointer speed, buttons and scrolling on the shared Mouse page.
-            if kind == DeviceKind::Mouse || container == 0 || !open_device(kind, GUID::from_u128(container)) {
+            // Mouse settings and Game Controllers (joy.cpl) apply to the whole category.
+            if matches!(kind, DeviceKind::Mouse | DeviceKind::Gamepad) || container == 0 || !open_device(kind, GUID::from_u128(container)) {
                 open_category(kind);
             }
             CoUninitialize();
@@ -67,7 +67,8 @@ fn open_category(kind: DeviceKind) {
         DeviceKind::Headphones | DeviceKind::Speaker => "ms-settings:sound-devices",
         DeviceKind::Gamepad => {
             if let Ok(root) = std::env::var("SystemRoot") {
-                if util::open(&format!(r"{root}\System32\joy.cpl")) {
+                // A .cpl file uses the cplopen verb. Pass it to Control Panel explicitly.
+                if util::run(&format!(r"{root}\System32\control.exe"), "joy.cpl", false) {
                     return;
                 }
             }
