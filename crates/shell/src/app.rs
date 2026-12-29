@@ -150,6 +150,7 @@ pub struct Services {
     batteries: Option<std::sync::mpsc::SyncSender<()>>,
     /// While something needs them.
     pub notes: Option<Sender<notify::Cmd>>,
+    pub telegram: Option<notify::telegram::Reader>,
     pub light: Sender<power::Cmd>,
     pub power: Sender<power::Pick>,
     pub stats: Sender<StatsAsk>,
@@ -309,6 +310,7 @@ impl App {
             net: net::start(link.post(Msg::Net)),
             batteries: None,
             notes: st.cfg.reads_notifications().then(|| notify::start(link.post(Msg::Notes))),
+            telegram: st.cfg.reads_telegram().then(|| notify::telegram::Reader::start(link.post(Msg::Telegram))),
             light: power::brightness(link.post(Msg::Screens)),
             power: power::schemes(link.post(Msg::Schemes)),
             stats: jobs::stats(&link),
@@ -1181,6 +1183,21 @@ impl App {
             Msg::NoteOpened(id, true) => self.dismiss(id),
             Msg::NoteOpened(_, false) => self.say(tr("Notifications"), tr("That did not work")),
             Msg::Notes(e) => self.notes(e),
+            Msg::Windows(wins::Change::QtPopup(popup)) => {
+                if let Some(reader) = &self.to.telegram {
+                    let replace = !self.run.trial && !self.run.hands_off && self.failed == 0 && !self.screens.is_empty();
+                    reader.shown(popup, replace);
+                }
+            }
+            Msg::Telegram(preview) => {
+                if preview.current() && st.cfg.reads_telegram() {
+                    let note = st.telegram_note(preview.exe, preview.text, util::now());
+                    self.dirty |= topic::NOTES;
+                    if !st.cfg.alerts.muted.contains(&note.aumid) {
+                        self.toast(note);
+                    }
+                }
+            }
             Msg::Tray(e) => self.tray(e),
             Msg::Explorer(serial, found) => self.explorer_ready(serial, found),
             Msg::Windows(wins::Change::Directory) => self.refresh_explorers(),
@@ -2305,7 +2322,7 @@ impl App {
                     }
                 }
                 self.st.notes_denied = false;
-                self.st.notes = v;
+                self.st.windows_notes(v);
                 // Pictures of people go when their messages do.
                 let notes = &self.st.notes;
                 self.st.icons.borrow_mut().retain(|k, _| k.strip_prefix(FACE).is_none_or(|p| notes.iter().any(|n| n.face.as_ref().is_some_and(|f| f.path == p))));
@@ -2335,10 +2352,17 @@ impl App {
     pub fn toast(&mut self, n: notify::Note) {
         // The same thing said twice: by a program and by the phone, or as a balloon that Windows
         // turns into a notification.
-        let text = format!("{}\n{}", n.title, n.body);
-        let again = self.said.0 == text && self.said.1.elapsed() < Duration::from_secs(4);
-        self.said = (text, Instant::now());
-        if again || self.told_by_shot(&n.aumid) {
+        // Telegram deduplicates by popup window. Identical private previews
+        // can be distinct messages and need no extra copy in this cache.
+        if !n.local() {
+            let text = format!("{}\n{}", n.title, n.body);
+            let again = self.said.0 == text && self.said.1.elapsed() < Duration::from_secs(4);
+            self.said = (text, Instant::now());
+            if again {
+                return;
+            }
+        }
+        if self.told_by_shot(&n.aumid) {
             return;
         }
         // The agents of T3 Code are told about by `agents`, which knows the thread.
@@ -2346,7 +2370,8 @@ impl App {
             return;
         }
         let secs = Duration::from_secs(self.st.cfg.alerts.seconds as u64);
-        if self.st.cfg.alerts.codes {
+        // Never offer guessed digits from an OCR preview as a login code.
+        if self.st.cfg.alerts.codes && !n.local() {
             if let Some(d) = smooth_core::codes::find(&format!("{}\n{}", n.title, n.body)) {
                 let from = if n.title.is_empty() { n.app.clone() } else { n.title.clone() };
                 self.keep(StashKind::Code { code: d.clone(), from: from.clone() });
@@ -2753,6 +2778,18 @@ impl App {
             self.banner = None;
         }
         self.banners();
+        if now.reads_telegram() != self.to.telegram.is_some() {
+            self.to.telegram = now.reads_telegram().then(|| notify::telegram::Reader::start(self.link.post(Msg::Telegram)));
+            if self.to.telegram.is_none() {
+                self.st.notes.retain(|n| !n.local());
+                if self.st.toast.as_ref().is_some_and(|t| t.note.local()) {
+                    self.st.toast = None;
+                }
+                self.st.notif_islands.retain(|i| !i.toast.note.local());
+                self.schedule_island_tick();
+                self.look_around();
+            }
+        }
         if was.reads_agents() != now.reads_agents()
             || was.alerts.agents != now.alerts.agents
             || was.bar.standalone_agents != now.bar.standalone_agents

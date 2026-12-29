@@ -1019,6 +1019,8 @@ pub enum Change {
     Banner,
     /// A window like the one Windows shows the volume in; which one.
     Bubble(isize),
+    /// A Qt popup may need a closer look on the notification worker.
+    QtPopup(crate::notify::telegram::Popup),
 }
 
 /// Only inspect captures near a title bar. The target application still owns
@@ -1338,6 +1340,11 @@ pub fn watch(post: Post<Change>) {
             EVENT_OBJECT_SHOW => {
                 crate::media::seek_popup(h, true);
                 let name = class(h);
+                if name.starts_with("Qt") && name.contains("QWindow") {
+                    if let Some(popup) = crate::notify::telegram::candidate(h) {
+                        tell(Change::QtPopup(popup));
+                    }
+                }
                 if name == ISLAND && is_bubble(h) {
                     return tell(Change::Bubble(id(h)));
                 }

@@ -616,6 +616,7 @@ fn rows(l: &mut List, p: Page) {
             }
             // The pill, notification island, login codes and screenshots share this duration.
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; tr("4 s") => 4, tr("6 s") => 6, tr("10 s") => 10, tr("20 s") => 20));
+            l.toggle("Telegram Desktop", tr("Show Telegram pop-ups only in Smooth. Text is recognized on this device."), cfg.alerts.telegram, |c| c.alerts.telegram ^= true);
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
             screenshots(l);
             l.group(

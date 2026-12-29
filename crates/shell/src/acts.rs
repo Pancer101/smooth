@@ -417,14 +417,14 @@ impl App {
             Act::NoteDismiss(id) => self.dismiss(id),
             Act::IslandDismiss(seq) => {
                 let id = self.st.notif_islands.iter().find(|i| i.seq == seq).map_or(0, |i| i.toast.note.id);
-                if id != 0 {
-                    self.to.notes(notify::Cmd::Remove(id));
-                    self.st.notes.retain(|n| n.id != id);
-                }
+                self.remove_note(id);
                 self.dismiss_island_seq(seq);
             }
             Act::NotesClear => {
                 self.to.notes(notify::Cmd::Clear);
+                if let Some(reader) = &mut self.to.telegram {
+                    reader.clear();
+                }
                 self.st.notes.clear();
                 self.st.toast = None;
                 self.dismiss_all_islands();
@@ -684,11 +684,17 @@ impl App {
             self.close(true);
         }
     }
-    pub fn dismiss(&mut self, id: u32) {
-        if id != 0 {
-            self.to.notes(notify::Cmd::Remove(id));
-            self.st.notes.retain(|n| n.id != id);
+    fn remove_note(&mut self, id: u64) {
+        if id == 0 {
+            return;
         }
+        if let Ok(windows_id) = u32::try_from(id) {
+            self.to.notes(notify::Cmd::Remove(windows_id));
+        }
+        self.st.notes.retain(|n| n.id != id);
+    }
+    pub fn dismiss(&mut self, id: u64) {
+        self.remove_note(id);
         if self.st.toast.as_ref().is_some_and(|t| t.note.id == id) {
             self.st.toast = None;
         }

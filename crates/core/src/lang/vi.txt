@@ -381,6 +381,8 @@ Type a sum to calculate it, “timer 10” to start a timer, “yt”, “gh”,
 Do not disturb = Không làm phiền
 New ones wait quietly in the home panel = Thông báo mới sẽ lặng lẽ chờ trong bảng chính
 Show in the pill = Hiện ở nút trung tâm
+Show Telegram pop-ups only in Smooth. Text is recognized on this device. = Chỉ hiển thị thông báo Telegram trong Smooth. Văn bản được nhận dạng trên thiết bị này.
+New message = Tin nhắn mới
 Notification island = Đảo thông báo
 Animated island at the top of the screen = Đảo động ở phía trên màn hình
 Notifications now appear here = Thông báo giờ sẽ hiện ở đây

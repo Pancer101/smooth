@@ -201,7 +201,15 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.tab = Tab::Todo;
             What::Home
         }
-        "notes" => {
+        "settings-telegram" => {
+            st.cfg.alerts.telegram = true;
+            What::Settings(Page::Alerts)
+        }
+        "notes" | "notes-telegram" => {
+            if name == "notes-telegram" {
+                let exe = std::env::var("APPDATA").map_or_else(|_| "Telegram.TelegramDesktop".into(), |dir| format!(r"{dir}\Telegram Desktop\Telegram.exe"));
+                st.telegram_note(exe, Some(("Anna".into(), "See you at the station at six!".into())), views::bar::utc(st));
+            }
             st.tab = Tab::Notes;
             What::Home
         }

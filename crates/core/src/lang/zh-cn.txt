@@ -380,6 +380,8 @@ Type a sum to calculate it, “timer 10” to start a timer, “yt”, “gh”,
 Do not disturb = 勿扰模式
 New ones wait quietly in the home panel = 新通知会静默收进主页面板
 Show in the pill = 在胶囊中显示
+Show Telegram pop-ups only in Smooth. Text is recognized on this device. = 仅在 Smooth 中显示 Telegram 弹窗。文字识别在本机完成。
+New message = 新消息
 Notification island = 通知岛
 Animated island at the top of the screen = 屏幕顶部的动画通知岛
 Notifications now appear here = 通知现在会显示在这里
