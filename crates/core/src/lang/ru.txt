@@ -86,6 +86,7 @@ Batteries of devices = Батареи устройств
 Device batteries = Заряд устройств
 Show battery percentages = Показывать заряд в процентах
 Show devices with unknown battery levels = Показывать устройства без данных о заряде
+Case = Кейс
 No battery levels available. = Нет данных о заряде устройств.
 A small ring for each one that is connected over Bluetooth = Маленькое кольцо для каждого подключённого по Bluetooth
 Right-click the bar to open the quick settings. = Быстрые настройки открываются щелчком правой кнопкой мыши по панели.

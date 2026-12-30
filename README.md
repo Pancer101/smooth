@@ -108,6 +108,12 @@ devices, giving priority to the lowest charge levels. Turn on *Show devices with
 connected Bluetooth devices that do not report a charge. This option is off by default. These devices have an icon
 without a ring and the panel says *Connected*. Click a device to open its Windows settings.
 
+With one supported pair of AirPods connected and no charge reported by Windows, the island listens for
+[Bluetooth proximity broadcasts](https://github.com/t4t5/podpower#readme) from that model while visible.
+The panel shows estimates in 10% steps for each earbud and, when available, the case. The ring follows the
+lower earbud. Nearby pairs of the same model cannot be identified individually. Smooth hides the estimate
+when it hears more than one sender or goes 15 seconds without a reading.
+
 ![Light theme: weather, home panel and Start](docs/images/light.jpg)
 
 Colours follow the wallpaper. There is a dark and a light theme, keyboard control everywhere, names and values for screen readers,

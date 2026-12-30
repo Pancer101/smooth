@@ -88,6 +88,7 @@ Batteries of devices = デバイスのバッテリー
 Device batteries = デバイスのバッテリー
 Show battery percentages = バッテリー残量をパーセントで表示
 Show devices with unknown battery levels = バッテリー残量が不明なデバイスを表示
+Case = ケース
 No battery levels available. = バッテリー残量を取得できません。
 A small ring for each one that is connected over Bluetooth = Bluetooth で接続中のデバイスごとに小さなリングを表示
 Right-click the bar to open the quick settings. = クイック設定はバーを右クリックして開きます。

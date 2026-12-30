@@ -200,12 +200,26 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.look.independent_windows = true;
             What::Settings(Page::Look)
         }
+        "widget-airpods" | "island-airpods" => {
+            use smooth_core::airpods::{Charge, Levels};
+            use smooth_core::batteries::Receivers;
+            let d = os::net::Bluetooth { name: "AirPods Pro".into(), container: 1, connected: true, kind: DeviceKind::Headphones, airpods_model: Some(0x2024), ..Default::default() };
+            let devices = [d];
+            let charge = |percent, charging| Some(Charge { percent, charging });
+            let levels = Levels { left: charge(80, false), right: charge(70, false), case: charge(40, true) };
+            st.batteries = Receivers::default().merge(&devices, false, Some((smooth_core::airpods::target(&devices)?, levels)));
+            if name == "island-airpods" {
+                st.cfg.bar.battery_percentages = true;
+                return Some(vec![What::Island(Island::Batteries)]);
+            }
+            What::Widget(Island::Batteries)
+        }
         "bar-batteries" | "island-batteries" | "island-batteries-percent" | "widget-batteries" | "settings-batteries" | "batteries-empty" | "batteries-many" => {
             use smooth_core::batteries::Battery;
             use smooth_core::bluetooth::DeviceKind::*;
             st.batteries = [("MCHOSE A7 V2 Ultra+", Mouse, 68, false), ("MCHOSE X9", Headphones, 85, true), ("MX Keys Mini", Keyboard, 19, false)]
                 .into_iter()
-                .map(|(name, kind, percent, charging)| Battery { name: name.into(), kind, container: 0, percent: Some(percent), charging })
+                .map(|(name, kind, percent, charging)| Battery { name: name.into(), kind, container: 0, percent: Some(percent), charging, airpods: None })
                 .collect();
             if name == "settings-batteries" {
                 st.cfg.bar.put(Island::Batteries, Some(smooth_core::config::Zone::Middle));
@@ -216,7 +230,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             st.cfg.bar.battery_percentages |= name == "island-batteries-percent";
             if matches!(name, "widget-batteries" | "batteries-many") {
-                st.batteries.insert(0, Battery { name: "DualSense".into(), kind: Gamepad, container: 0, percent: Some(45), charging: false });
+                st.batteries.insert(0, Battery { name: "DualSense".into(), kind: Gamepad, container: 0, percent: Some(45), charging: false, airpods: None });
             }
             if matches!(name, "island-batteries" | "island-batteries-percent") {
                 return Some(vec![What::Island(Island::Batteries)]);
@@ -1339,7 +1353,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         stepped: None,
     };
     let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
-    let bt = |n: u128, name: &str, kind, connected, battery| os::net::Bluetooth { name: name.into(), connected, battery, kind, container: n, audio: n < 4 };
+    let bt = |n: u128, name: &str, kind, connected, battery| os::net::Bluetooth { name: name.into(), connected, battery, kind, container: n, audio: n < 4, airpods_model: None };
     let vpn = |name: &str, connected| os::vpn::Vpn { name: name.into(), connected };
     st.net = os::net::Net {
         online: true,

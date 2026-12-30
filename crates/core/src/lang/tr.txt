@@ -89,6 +89,7 @@ Batteries of devices = Cihaz pilleri
 Device batteries = Cihaz pilleri
 Show battery percentages = Pil yüzdelerini göster
 Show devices with unknown battery levels = Pil düzeyi bilinmeyen cihazları göster
+Case = Kutu
 No battery levels available. = Pil seviyesi bilgisi yok.
 A small ring for each one that is connected over Bluetooth = Bluetooth ile bağlı her cihaz için küçük bir halka
 Right-click the bar to open the quick settings. = Hızlı ayarları açmak için çubuğa sağ tıklayın.

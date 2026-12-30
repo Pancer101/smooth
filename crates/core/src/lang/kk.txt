@@ -90,6 +90,7 @@ Batteries of devices = Құрылғы батареялары
 Device batteries = Құрылғылардың қуат деңгейі
 Show battery percentages = Қуат деңгейін пайызбен көрсету
 Show devices with unknown battery levels = Заряд деңгейі белгісіз құрылғыларды көрсету
+Case = Қорап
 No battery levels available. = Қуат деңгейі туралы деректер жоқ.
 A small ring for each one that is connected over Bluetooth = Bluetooth арқылы қосылған әр құрылғыға кішкентай сақина
 Right-click the bar to open the quick settings. = Жылдам параметрлерді ашу үшін тақтаны оң жақ түймемен басыңыз.

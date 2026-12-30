@@ -88,6 +88,7 @@ Batteries of devices = 设备电池
 Device batteries = 设备电量
 Show battery percentages = 显示电量百分比
 Show devices with unknown battery levels = 显示电量未知的设备
+Case = 充电盒
 No battery levels available. = 暂无设备电量信息。
 A small ring for each one that is connected over Bluetooth = 每个通过蓝牙连接的设备显示一个小圆环
 Right-click the bar to open the quick settings. = 右键单击任务栏可打开快速设置。

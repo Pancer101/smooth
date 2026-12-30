@@ -274,18 +274,7 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
             lines.join(" · ")
         }
         Island::Batteries if st.batteries.is_empty() => tr("No battery levels available.").into(),
-        Island::Batteries => st
-            .batteries
-            .iter()
-            .map(|b| {
-                let mut s = format!("{} {}", b.name, b.level());
-                if b.charging {
-                    s.push_str(&format!(" ({})", tr("Charging")));
-                }
-                s
-            })
-            .collect::<Vec<_>>()
-            .join(" · "),
+        Island::Batteries => st.batteries.iter().map(|b| format!("{} {}", b.name, b.detail())).collect::<Vec<_>>().join(" · "),
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
         Island::Pill if st.pill(monitor) == Pill::Idle => match &st.weather {
             Some(w) if st.cfg.pill.at_rest == AtRest::Weather => degrees(st, w.temp) + comma() + super::widgets::sky_name(w.sky),
@@ -497,9 +486,13 @@ pub fn battery_color(b: &smooth_platform::power::Battery, c: &Palette, rest: Col
 }
 
 pub(super) fn peripheral_color(b: &Battery, c: &Palette, rest: Color) -> Color {
-    if b.charging {
+    charge_color(b.percent, b.charging, c, rest)
+}
+
+pub(super) fn charge_color(level: Option<u8>, charging: bool, c: &Palette, rest: Color) -> Color {
+    if charging {
         c.good
-    } else if let Some(percent) = b.percent.filter(|&p| p <= Status::LOW) {
+    } else if let Some(percent) = level.filter(|&p| p <= Status::LOW) {
         device_color(percent, c)
     } else {
         rest
@@ -532,7 +525,10 @@ fn batteries(f: &mut Flow, all: &[Battery], percentages: bool) {
         });
         if percentages && b.percent.is_some() {
             f.step(4.0);
-            let like = smooth_core::i18n::percent(100);
+            let mut like = smooth_core::i18n::percent(100);
+            if b.airpods.is_some() {
+                like.insert(0, '≈');
+            }
             f.sized(&b.level(), &like, 12.5, 600, peripheral_color(b, &c, c.text));
         }
     }
@@ -1892,9 +1888,9 @@ mod tests {
         st.batteries = ["A", "B", "C", "D"]
             .into_iter()
             .zip([10, 0, 100, 25])
-            .map(|(name, percent)| Battery { name: name.into(), kind: DeviceKind::Mouse, container: 0, percent: Some(percent), charging: percent == 0 })
+            .map(|(name, percent)| Battery { name: name.into(), kind: DeviceKind::Mouse, container: 0, percent: Some(percent), charging: percent == 0, airpods: None })
             .collect();
-        st.batteries.push(Battery { name: "Buds".into(), kind: DeviceKind::Headphones, container: 7, percent: None, charging: false });
+        st.batteries.push(Battery { name: "Buds".into(), kind: DeviceKind::Headphones, container: 7, percent: None, charging: false, airpods: None });
         let description = detail(&st, Island::Batteries, 0);
         for b in &st.batteries {
             assert!(description.contains(&format!("{} {}", b.name, b.level())));

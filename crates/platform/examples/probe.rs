@@ -16,6 +16,42 @@ fn main() {
         println!("== {a}");
         match a.as_str() {
             "batteries" => println!("{:?}", batteries::read()),
+            "airpods" => {
+                let (send, receive) = std::sync::mpsc::channel();
+                let tx = net::start(
+                    std::sync::Arc::new(move |n| {
+                        if !n.devices.is_empty() {
+                            let _ = send.send(n.devices);
+                        }
+                    }),
+                    std::sync::Arc::new(|_| {}),
+                );
+                let _ = tx.send(net::Cmd::Devices);
+                let Ok(devices) = receive.recv_timeout(std::time::Duration::from_secs(8)) else {
+                    println!("No Bluetooth devices found");
+                    continue;
+                };
+                let Some(target) = smooth_core::airpods::target(&devices) else {
+                    println!("No unique connected AirPods without a Windows reading");
+                    continue;
+                };
+                println!("Product {:04x}", target.model);
+                let (report, samples) = std::sync::mpsc::channel();
+                let _watch = airpods::watch(
+                    target,
+                    std::sync::Arc::new(move |(_, sample)| {
+                        let _ = report.send(sample);
+                    }),
+                );
+                let Ok(Some(parts)) = samples.recv_timeout(std::time::Duration::from_secs(15)) else {
+                    println!("No unambiguous reading");
+                    continue;
+                };
+                let list = batteries::read().merge(&devices, false, Some((target, parts)));
+                for d in list {
+                    println!("{:?} {}", d.kind, d.detail());
+                }
+            }
             "sys" => {
                 println!("{:?}", util::system_look());
                 for m in util::monitors() {

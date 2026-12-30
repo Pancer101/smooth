@@ -3,6 +3,7 @@ use super::bar::*;
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::agents::{summary as agent_summary, visible_for, Agent, Phase, ServiceStatus, Source};
+use smooth_core::batteries::Battery;
 use smooth_core::config::{Count, Island, Showing, Units};
 use smooth_core::date::{Date, DAY};
 use smooth_core::feeds::air_level;
@@ -15,6 +16,13 @@ use smooth_platform::wins::Win;
 
 const PAD: f32 = 18.0;
 const BATTERY_ROW: f32 = 62.0;
+fn battery_height(b: &Battery) -> f32 {
+    if b.airpods.is_some() {
+        94.0
+    } else {
+        BATTERY_ROW
+    }
+}
 const TOP: usize = 6;
 const TRANSPORT: f32 = 44.0;
 const AI_TABS: f32 = 44.0;
@@ -45,7 +53,10 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Gpu => (340.0, (PAD * 2.0 + 30.0 + 92.0 + CARD + st.stats.gpus.len().saturating_sub(1) as f32 * LINE + 34.0 + TOP as f32 * 38.0).min(max)),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
-            Island::Batteries => (352.0, (PAD * 2.0 + 40.0 + st.batteries.len().clamp(1, 6) as f32 * BATTERY_ROW).min(max)),
+            Island::Batteries => {
+                let rows = st.batteries.iter().take(6).map(battery_height).sum::<f32>().max(BATTERY_ROW);
+                (352.0, (PAD * 2.0 + 40.0 + rows).min(max))
+            }
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => {
                 let body = match st.ai_tab {
@@ -190,7 +201,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 let message = if st.refreshing_batteries { tr("Refreshing…") } else { tr("No battery levels available.") };
                 ui.center(message, a.inset(10.0, 0.0), 13.0, 400, c.dim);
             } else {
-                ui.out.body = Some((a, st.batteries.len() as f32 * BATTERY_ROW));
+                ui.out.body = Some((a, st.batteries.iter().map(battery_height).sum()));
             }
         }
         Island::Ai => ai_panel(ui, a),
@@ -983,13 +994,33 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
     ui.out.thumbs.push((w.hwnd, shot));
 }
 
+fn earbud_levels(ui: &mut Ui, r: Rect, levels: smooth_core::airpods::Levels) {
+    let c = ui.c;
+    let width = (r.w + 10.0) / levels.parts().count().max(1) as f32;
+    for (i, (name, charge)) in levels.parts().enumerate() {
+        let x = r.x + i as f32 * width;
+        let col = charge_color(Some(charge.percent), charge.charging, &c, c.accent);
+        ui.text(name, rect(x, r.y + 30.0, width - 10.0, 16.0), 11.5, 400, c.dim);
+        let mut number = rect(x, r.y + 46.0, width - 10.0, 19.0);
+        if charge.charging {
+            ui.p.icon(g::BOLT, number.cut_right(14.0), 12.0, col);
+        }
+        ui.text(&format!("≈{}", smooth_core::i18n::percent(charge.percent)), number, 12.5, 600, c.text);
+        let track = rect(x, r.y + 70.0, width - 10.0, 4.0);
+        ui.p.fill(track, 2.0, c.track);
+        if charge.percent > 0 {
+            ui.p.fill(rect(track.x, track.y, track.w * charge.percent as f32 / 100.0, track.h), 2.0, col);
+        }
+    }
+}
+
 pub fn body(ui: &mut Ui, w: &What) {
     let st = ui.st;
     let mut a = ui.p.area();
     if *w == What::Widget(Island::Batteries) {
         let c = ui.c;
         for b in &st.batteries {
-            let row = a.cut_top(BATTERY_ROW).inset(0.0, 3.0);
+            let row = a.cut_top(battery_height(b)).inset(0.0, 3.0);
             ui.card(row);
             let mut r = row.inset(14.0, 0.0);
             let col = peripheral_color(b, &c, c.accent);
@@ -1000,7 +1031,9 @@ pub fn body(ui: &mut Ui, w: &What) {
             r.cut_right(10.0);
             let level = b.level();
             let mut line = rect(r.x, r.y + 8.0, r.w, 22.0);
-            if let Some(percent) = b.percent {
+            if let Some(parts) = b.airpods {
+                earbud_levels(ui, r, parts);
+            } else if let Some(percent) = b.percent {
                 let number = line.cut_right(ui.p.measure(&level, 14.0, 600) + 4.0);
                 ui.right(&level, number, 14.0, 600, peripheral_color(b, &c, c.text));
                 if b.charging {
@@ -1017,7 +1050,7 @@ pub fn body(ui: &mut Ui, w: &What) {
             }
             ui.text(&b.name, line, 13.5, 600, c.text);
             let spot = ui.spot(row, &b.name, 16.0, Act::DeviceSettings(b.kind, b.container));
-            spot.detail = if b.charging { format!("{level}, {}", tr("Charging")) } else { level };
+            spot.detail = b.detail();
             spot.tip = Some(tr("Open settings").into());
         }
         return;
@@ -1090,7 +1123,7 @@ mod tests {
 
     #[test]
     fn batteries_scroll_and_target_the_right_device_even_with_matching_names() {
-        use smooth_core::batteries::Battery;
+        use smooth_core::airpods::{Charge, Levels};
         use smooth_core::bluetooth::DeviceKind;
 
         let easel = Easel::new();
@@ -1103,15 +1136,22 @@ mod tests {
         assert!(empty.spots.iter().any(|s| matches!(s.act, Act::RefreshBatteries)));
         st.refreshing_batteries = true;
         assert!(!header(&st).spots.iter().any(|s| matches!(s.act, Act::RefreshBatteries)));
-        st.batteries = (1..=8).map(|container| Battery { name: "Buds".into(), kind: DeviceKind::Headphones, container, percent: (container != 1).then_some(50), charging: false }).collect();
+        st.batteries =
+            (1..=8).map(|container| Battery { name: "Buds".into(), kind: DeviceKind::Headphones, container, percent: (container != 1).then_some(50), charging: false, airpods: None }).collect();
+        let charge = |percent| Some(Charge { percent, charging: false });
+        st.batteries[1].airpods = Some(Levels { left: charge(50), right: charge(80), case: None });
         let (area, height) = header(&st).body.unwrap();
         assert!(height > area.h);
         let list = easel.draw(&st, ctx, (area.w, height), |ui| body(ui, &panel));
         assert_eq!(list.spots.len(), 8);
         assert_eq!(list.spots[0].detail, tr("Connected"));
+        assert!(list.spots[1].detail.contains(tr("Left")) && list.spots[1].detail.contains(tr("Right")));
+        assert!(!list.spots[1].detail.contains(tr("Case")));
+        assert!(list.spots[1].r.h > list.spots[0].r.h);
+        assert!(list.spots[1].r.bottom() <= list.spots[2].r.y);
         for (i, row) in list.spots.iter().enumerate() {
             assert!(matches!(row.act, Act::DeviceSettings(DeviceKind::Headphones, id) if id == i as u128 + 1));
-            assert_eq!(row.detail, st.batteries[i].level());
+            assert_eq!(row.detail, st.batteries[i].detail());
             assert!(row.r.bottom() <= height);
         }
     }

@@ -236,12 +236,20 @@ fn replace_pictures(have: &mut HashMap<isize, Rc<Bitmap>>, new: Vec<(isize, os::
 /// Bluetooth devices and readings from receivers on the separate battery island.
 struct Devices {
     receivers: smooth_core::batteries::Receivers,
+    airpods: Option<os::airpods::Watch>,
     /// Whether Windows tells about those that come and go.
     watched: bool,
     /// One has come since they were read.
     fresh: bool,
     /// When to read them again.
     next: Instant,
+}
+
+impl Devices {
+    fn readings(&self, st: &State) -> Vec<smooth_core::batteries::Battery> {
+        let estimate = self.airpods.as_ref().and_then(|w| Some((w.target, w.levels?)));
+        self.receivers.merge(&st.net.devices, st.cfg.bar.show_devices_without_level, estimate)
+    }
 }
 
 pub struct Services {
@@ -603,7 +611,7 @@ impl App {
             apps_at: None,
             apps_again: vec![],
             config_at,
-            devices: Devices { receivers: Default::default(), watched: false, fresh: false, next: Instant::now() },
+            devices: Devices { receivers: Default::default(), airpods: None, watched: false, fresh: false, next: Instant::now() },
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
             t3_saved: None,
@@ -1178,6 +1186,10 @@ impl App {
             }
             Tick::Batteries => {
                 if self.showing_batteries() {
+                    if self.devices.airpods.as_ref().is_some_and(os::airpods::Watch::stopped) {
+                        self.devices.airpods = None;
+                        self.dirty |= topic::BATTERIES;
+                    }
                     if !self.st.refreshing_batteries {
                         self.st.refreshing_batteries = true;
                         jobs::batteries(&self.link);
@@ -1525,6 +1537,12 @@ impl App {
     /// Share the Bluetooth watcher with the status rings. Only the standalone island needs HID reads.
     fn look_at_devices(&mut self) {
         let island = self.showing_batteries();
+        let target = if island { smooth_core::airpods::target(&self.st.net.devices) } else { None };
+        if self.devices.airpods.as_ref().map(|w| w.target) != target {
+            self.devices.airpods = target.map(|t| os::airpods::watch(t, self.link.post(Msg::AirPods)));
+            self.st.batteries = self.devices.readings(&self.st);
+            self.dirty |= topic::BATTERIES;
+        }
         if island {
             if !self.waiting(Tick::Batteries) {
                 self.after(Tick::Batteries, 0);
@@ -1800,9 +1818,16 @@ impl App {
                     self.brightness_shown(v);
                 }
             }
+            Msg::AirPods((started, levels)) => {
+                if let Some(watch) = self.devices.airpods.as_mut().filter(|w| w.started == started) {
+                    watch.levels = levels;
+                    st.batteries = self.devices.readings(st);
+                    self.dirty |= topic::BATTERIES;
+                }
+            }
             Msg::Batteries(receivers) => {
                 self.devices.receivers = receivers;
-                let readings = self.devices.receivers.merge(&st.net.devices, st.cfg.bar.show_devices_without_level);
+                let readings = self.devices.readings(st);
                 st.refreshing_batteries = false;
                 if st.batteries != readings || self.shown.panel.as_ref().is_some_and(|p| p.what == What::Widget(Island::Batteries)) {
                     st.batteries = readings;
@@ -1814,11 +1839,12 @@ impl App {
                     n.keep_switches(&st.net);
                 }
                 if st.net != n {
-                    if st.net.devices != n.devices && st.cfg.bar.zone(Island::Batteries).is_some() {
-                        st.batteries = self.devices.receivers.merge(&n.devices, st.cfg.bar.show_devices_without_level);
+                    let changed = st.net.devices != n.devices;
+                    st.net = n;
+                    if changed && st.cfg.bar.zone(Island::Batteries).is_some() {
+                        st.batteries = self.devices.readings(st);
                         self.dirty |= topic::BATTERIES;
                     }
-                    st.net = n;
                     self.dirty |= topic::NET;
                 }
             }
@@ -4147,7 +4173,7 @@ impl App {
             crate::search::pins_changed(&mut self.st);
         }
         if was.bar.show_devices_without_level != now.bar.show_devices_without_level {
-            self.st.batteries = self.devices.receivers.merge(&self.st.net.devices, now.bar.show_devices_without_level);
+            self.st.batteries = self.devices.readings(&self.st);
         }
         if was.bar.adapter != now.bar.adapter {
             self.st.traffic.clear();

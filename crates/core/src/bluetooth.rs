@@ -22,6 +22,8 @@ pub struct Bluetooth {
     pub container: u128,
     /// Whether it can be asked to connect. Whatever makes no sound decides that for itself.
     pub audio: bool,
+    /// Product ID from a Bluetooth service in the same Windows container.
+    pub airpods_model: Option<u16>,
 }
 
 /// One way a device is paired. Many are there twice, once for each sort of Bluetooth.

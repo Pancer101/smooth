@@ -454,20 +454,31 @@ fn paired() -> Vec<Bluetooth> {
         Ok(all.into_iter().filter_map(one).collect())
     };
     let all: Vec<Paired> = sorts().into_iter().flat_map(|(le, s)| ask(le, s).unwrap_or_default()).collect();
-    let levels = if all.iter().any(|d| d.connected) { levels().unwrap_or_default() } else { vec![] };
     let sound: Vec<_> = headset::ends().iter().map(|e| (e.of, e.open)).collect();
-    devices(all, &levels, &sound)
+    let mut models = HashMap::new();
+    let levels = if all.iter().any(|d| d.connected) || sound.iter().any(|(_, open)| *open) { levels(&mut models).unwrap_or_default() } else { vec![] };
+    let mut devices = devices(all, &levels, &sound);
+    for d in &mut devices {
+        d.airpods_model = models.get(&d.container).copied();
+    }
+    devices
 }
 /// What Windows knows about batteries hangs on the devices its drivers have made: of headsets, and of what has the battery
 /// service, which it reads by itself. Nothing is asked of the device.
-fn levels() -> Result<Vec<Level>> {
+fn levels(models: &mut HashMap<u128, u16>) -> Result<Vec<Level>> {
     const BATTERY: &HSTRING = h!("{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2");
     const DEVICE: &HSTRING = h!("System.Devices.ContainerId");
     let all =
         DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(h!("System.Devices.DeviceInstanceId:~<\"BTH\""), &names(&[BATTERY, DEVICE]), DeviceInformationKind::Device)?.join()?;
     let one = |d: DeviceInformation| {
         let p = d.Properties().ok()?;
-        Some(Level { percent: property(&p, BATTERY)?, name: d.Name().ok()?.to_string(), container: property::<GUID>(&p, DEVICE).map_or(0, |g| g.to_u128()) })
+        let container = property::<GUID>(&p, DEVICE).map_or(0, |g| g.to_u128());
+        if container != 0 {
+            if let Some(model) = d.Id().ok().and_then(|id| smooth_core::airpods::model(&id.to_string())) {
+                models.insert(container, model);
+            }
+        }
+        Some(Level { percent: property(&p, BATTERY)?, name: d.Name().ok()?.to_string(), container })
     };
     Ok(all.into_iter().filter_map(one).collect())
 }

@@ -90,6 +90,7 @@ Batteries of devices = แบตเตอรี่ของอุปกรณ์
 Device batteries = แบตเตอรี่ของอุปกรณ์
 Show battery percentages = แสดงระดับแบตเตอรี่เป็นเปอร์เซ็นต์
 Show devices with unknown battery levels = แสดงอุปกรณ์ที่ไม่ทราบระดับแบตเตอรี่
+Case = เคส
 No battery levels available. = ไม่มีข้อมูลระดับแบตเตอรี่
 A small ring for each one that is connected over Bluetooth = วงเล็กหนึ่งวงต่ออุปกรณ์ที่ต่อผ่าน Bluetooth
 Right-click the bar to open the quick settings. = คลิกขวาที่แถบเพื่อเปิดการตั้งค่าด่วน

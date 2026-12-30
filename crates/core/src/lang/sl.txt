@@ -91,6 +91,7 @@ Batteries of devices = Baterije naprav
 Device batteries = Baterije naprav
 Show battery percentages = Prikaži napolnjenost baterij v odstotkih
 Show devices with unknown battery levels = Prikaži naprave z neznano napolnjenostjo baterije
+Case = Etui
 No battery levels available. = Ni podatkov o napolnjenosti baterij.
 A small ring for each one that is connected over Bluetooth = Majhen obroč za vsako napravo, povezano prek Bluetootha
 Right-click the bar to open the quick settings. = Z desnim klikom na vrstico odpreš hitre nastavitve.

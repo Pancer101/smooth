@@ -56,6 +56,7 @@ pub enum Msg {
     Brightness(u8),
     Net(os::net::Net),
     Batteries(smooth_core::batteries::Receivers),
+    AirPods((Instant, Option<smooth_core::airpods::Levels>)),
     /// A Bluetooth device has connected or left.
     Device,
     Screens(Vec<os::power::Screen>),

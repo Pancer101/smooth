@@ -91,6 +91,7 @@ Batteries of devices = Ierīču akumulatori
 Device batteries = Ierīču akumulatori
 Show battery percentages = Rādīt uzlādes līmeni procentos
 Show devices with unknown battery levels = Rādīt ierīces ar nezināmu uzlādes līmeni
+Case = Futrālis
 No battery levels available. = Nav pieejama informācija par uzlādes līmeni.
 A small ring for each one that is connected over Bluetooth = Mazs gredzens katrai ierīcei, kas savienota ar Bluetooth
 Right-click the bar to open the quick settings. = Ar labo klikšķi uz joslas atver ātros iestatījumus.
