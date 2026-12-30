@@ -3,6 +3,22 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.7.3
+
+### Device batteries
+
+- **AirPods** can now show a separate charge for each earbud and, when available, the case. The ring on the bar follows the earbud with less charge. Open the island to see all the readings and which parts are charging.
+- Bluetooth devices, controllers and supported USB receivers now share one island. If you had Bluetooth rings by the clock, the island takes their place. If you already placed the island, it stays where you put it.
+- Expand **Settings → Islands → Device batteries** and turn on **Show devices with unknown battery levels** to see connected Bluetooth devices even when a charge is unavailable. The option starts off. These devices appear with a plain icon and the word **Connected**.
+
+When Windows has no reading for a supported pair of AirPods, Smooth listens for nearby Bluetooth broadcasts while the island is visible. The ≈ symbol marks an estimate in 10% steps. Nearby pairs of the same model can be hard to tell apart. Smooth hides the estimate if it detects multiple sources or receives no reading for 15 seconds.
+
+### Download
+
+Update from an earlier version of the Pancer101 fork or download **smooth.exe** for Windows 11 x64 or **smooth-arm64.exe** for Windows on Arm. **SHA256SUMS.txt** contains the checksums for both downloads.
+
+Thanks to the contributors of [Smooth](https://github.com/fursonek/smooth) and the [AirPods battery proposal](https://github.com/fursonek/smooth/pull/447).
+
 ## 0.7.2
 
 The Pancer101 fork now includes the changes from Smooth 0.7.1. You can place the bar on either side of the screen and search for settings. Notifications appear in the pill as soon as they arrive.
