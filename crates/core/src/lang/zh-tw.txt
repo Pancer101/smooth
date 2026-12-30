@@ -87,6 +87,7 @@ When low = 電量低時
 Batteries of devices = 裝置電池
 Device batteries = 裝置電量
 Show battery percentages = 顯示電量百分比
+Show devices with unknown battery levels = 顯示電量不明的裝置
 No battery levels available. = 目前沒有裝置電量資訊。
 A small ring for each one that is connected over Bluetooth = 每個透過藍牙連線的裝置顯示一個小圓環
 Right-click the bar to open the quick settings. = 在工具列上按一下滑鼠右鍵即可開啟快速設定。

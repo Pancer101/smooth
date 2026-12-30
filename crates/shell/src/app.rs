@@ -1802,7 +1802,7 @@ impl App {
             }
             Msg::Batteries(receivers) => {
                 self.devices.receivers = receivers;
-                let readings = self.devices.receivers.merge(&st.net.devices);
+                let readings = self.devices.receivers.merge(&st.net.devices, st.cfg.bar.show_devices_without_level);
                 st.refreshing_batteries = false;
                 if st.batteries != readings || self.shown.panel.as_ref().is_some_and(|p| p.what == What::Widget(Island::Batteries)) {
                     st.batteries = readings;
@@ -1815,7 +1815,7 @@ impl App {
                 }
                 if st.net != n {
                     if st.net.devices != n.devices && st.cfg.bar.zone(Island::Batteries).is_some() {
-                        st.batteries = self.devices.receivers.merge(&n.devices);
+                        st.batteries = self.devices.receivers.merge(&n.devices, st.cfg.bar.show_devices_without_level);
                         self.dirty |= topic::BATTERIES;
                     }
                     st.net = n;
@@ -4145,6 +4145,9 @@ impl App {
         }
         if was.bar.pins != now.bar.pins || was.bar.start_pins != now.bar.start_pins {
             crate::search::pins_changed(&mut self.st);
+        }
+        if was.bar.show_devices_without_level != now.bar.show_devices_without_level {
+            self.st.batteries = self.devices.receivers.merge(&self.st.net.devices, now.bar.show_devices_without_level);
         }
         if was.bar.adapter != now.bar.adapter {
             self.st.traffic.clear();

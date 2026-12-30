@@ -91,6 +91,7 @@ When low = Cuando está baja
 Batteries of devices = Baterías de dispositivos
 Device batteries = Baterías de dispositivos
 Show battery percentages = Mostrar el porcentaje de batería
+Show devices with unknown battery levels = Mostrar dispositivos sin datos de batería
 No battery levels available. = No hay datos de batería disponibles.
 A small ring for each one that is connected over Bluetooth = Un pequeño anillo por cada uno conectado por Bluetooth
 Right-click the bar to open the quick settings. = Haz clic derecho en la barra para abrir la configuración rápida.

@@ -93,6 +93,7 @@ When low = عند انخفاض الشحن
 Batteries of devices = بطاريات الأجهزة
 Device batteries = بطاريات الأجهزة
 Show battery percentages = إظهار نسبة شحن البطارية
+Show devices with unknown battery levels = إظهار الأجهزة ذات مستوى البطارية غير المعروف
 No battery levels available. = لا تتوفر معلومات عن مستوى الشحن.
 A small ring for each one that is connected over Bluetooth = حلقة صغيرة لكل جهاز متصل عبر Bluetooth
 Right-click the bar to open the quick settings. = انقر بزر الماوس الأيمن على الشريط لفتح الإعدادات السريعة.

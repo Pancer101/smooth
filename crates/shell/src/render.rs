@@ -205,7 +205,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             use smooth_core::bluetooth::DeviceKind::*;
             st.batteries = [("MCHOSE A7 V2 Ultra+", Mouse, 68, false), ("MCHOSE X9", Headphones, 85, true), ("MX Keys Mini", Keyboard, 19, false)]
                 .into_iter()
-                .map(|(name, kind, percent, charging)| Battery { name: name.into(), kind, container: 0, percent, charging })
+                .map(|(name, kind, percent, charging)| Battery { name: name.into(), kind, container: 0, percent: Some(percent), charging })
                 .collect();
             if name == "settings-batteries" {
                 st.cfg.bar.put(Island::Batteries, Some(smooth_core::config::Zone::Middle));
@@ -216,7 +216,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             st.cfg.bar.battery_percentages |= name == "island-batteries-percent";
             if matches!(name, "widget-batteries" | "batteries-many") {
-                st.batteries.insert(0, Battery { name: "DualSense".into(), kind: Gamepad, container: 0, percent: 45, charging: false });
+                st.batteries.insert(0, Battery { name: "DualSense".into(), kind: Gamepad, container: 0, percent: Some(45), charging: false });
             }
             if matches!(name, "island-batteries" | "island-batteries-percent") {
                 return Some(vec![What::Island(Island::Batteries)]);

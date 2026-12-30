@@ -84,6 +84,7 @@ When low = जब बैटरी कम हो
 Batteries of devices = डिवाइस की बैटरी
 Device batteries = डिवाइस की बैटरी
 Show battery percentages = बैटरी का स्तर प्रतिशत में दिखाएँ
+Show devices with unknown battery levels = अज्ञात बैटरी स्तर वाले डिवाइस दिखाएँ
 No battery levels available. = बैटरी के स्तर की जानकारी उपलब्ध नहीं है।
 A small ring for each one that is connected over Bluetooth = Bluetooth से जुड़े हर डिवाइस के लिए एक छोटी रिंग
 Right-click the bar to open the quick settings. = त्वरित सेटिंग खोलने के लिए बार पर राइट-क्लिक करें।

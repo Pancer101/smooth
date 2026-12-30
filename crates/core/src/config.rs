@@ -586,6 +586,8 @@ pub struct Bar {
     pub disk: DiskShows,
     /// Show percentages beside the device icons on the bar.
     pub battery_percentages: bool,
+    /// Include connected Bluetooth devices even if no battery level is available.
+    pub show_devices_without_level: bool,
     /// Also watch standalone Claude, Codex, Gemini and Copilot sessions outside T3 Code.
     pub standalone_agents: bool,
     /// Which drive the disk island is about, by its letter. Empty is the first one, `all` all of them together.
@@ -1314,6 +1316,7 @@ impl Default for Bar {
             meters: Meters::Full,
             disk: DiskShows::Free,
             battery_percentages: false,
+            show_devices_without_level: false,
             standalone_agents: true,
             drive: String::new(),
             adapter: String::new(),
@@ -1781,15 +1784,20 @@ mod tests {
         assert_eq!((c.bar.zone(Island::Tray), c.reset(&["bar.order"]).bar.zone(Island::Tray)), (None, Some(Zone::Middle)));
     }
     #[test]
-    fn device_batteries_and_percentages_are_opt_in() {
+    fn device_batteries_and_their_options_are_opt_in() {
         let mut c = Config::default();
         assert_eq!(c.bar.zone(Island::Batteries), None);
         assert!(!c.bar.battery_percentages);
+        assert!(!c.bar.show_devices_without_level);
+        assert!(!Config::parse("[bar]\nbattery_percentages = true\n").bar.show_devices_without_level);
         c.bar.put(Island::Batteries, Some(Zone::Right));
         c.bar.battery_percentages = true;
+        c.bar.show_devices_without_level = true;
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
         let reset = c.reset(&["bar.battery_percentages"]);
         assert!(!reset.bar.battery_percentages);
+        assert!(reset.bar.show_devices_without_level);
+        assert!(!reset.reset(&["bar.show_devices_without_level"]).bar.show_devices_without_level);
         assert_eq!(reset.bar.zone(Island::Batteries), Some(Zone::Right));
     }
 

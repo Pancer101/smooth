@@ -50,7 +50,7 @@ fn controller(d: RawGameController) -> Option<Battery> {
     let full = report.FullChargeCapacityInMilliwattHours().ok()?.Value().ok()?;
     let left = report.RemainingCapacityInMilliwattHours().ok()?.Value().ok()?;
     let percent = batteries::percent(left.into(), 0, full)?;
-    Some(Battery { name: d.DisplayName().ok()?.to_string(), kind: DeviceKind::Gamepad, container: 0, percent, charging: status == BatteryStatus::Charging })
+    Some(Battery { name: d.DisplayName().ok()?.to_string(), kind: DeviceKind::Gamepad, container: 0, percent: Some(percent), charging: status == BatteryStatus::Charging })
 }
 
 fn open(path: &HSTRING, access: u32) -> Option<Owned<HANDLE>> {
@@ -107,7 +107,7 @@ fn from_hid(d: &DeviceInformation, container: u128) -> Option<Battery> {
     };
     let mut name = [0u16; 128];
     let name = if unsafe { HidD_GetProductString(*h, name.as_mut_ptr().cast(), size_of_val(&name) as u32) } { crate::util::text(&name) } else { d.Name().ok()?.to_string() };
-    (!name.is_empty()).then_some(Battery { name, kind, container, percent, charging })
+    (!name.is_empty()).then_some(Battery { name, kind, container, percent: Some(percent), charging })
 }
 
 /// Ask only collections declaring Battery Strength or Relative State of Charge.

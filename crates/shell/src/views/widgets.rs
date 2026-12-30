@@ -998,20 +998,24 @@ pub fn body(ui: &mut Ui, w: &What) {
             r.cut_left(11.0);
             ui.p.icon(g::RIGHT, r.cut_right(12.0), 11.0, c.dim);
             r.cut_right(10.0);
-            let mut line = rect(r.x, r.y + 8.0, r.w, 22.0);
             let level = b.level();
-            let number = line.cut_right(ui.p.measure(&level, 14.0, 600) + 4.0);
-            ui.right(&level, number, 14.0, 600, peripheral_color(b, &c, c.text));
-            if b.charging {
-                ui.p.icon(g::BOLT, line.cut_right(16.0), 13.0, col);
+            let mut line = rect(r.x, r.y + 8.0, r.w, 22.0);
+            if let Some(percent) = b.percent {
+                let number = line.cut_right(ui.p.measure(&level, 14.0, 600) + 4.0);
+                ui.right(&level, number, 14.0, 600, peripheral_color(b, &c, c.text));
+                if b.charging {
+                    ui.p.icon(g::BOLT, line.cut_right(16.0), 13.0, col);
+                }
+                line.cut_right(6.0);
+                let track = rect(r.x, r.y + 37.0, r.w, 5.0);
+                ui.p.fill(track, 2.5, c.track);
+                if percent > 0 {
+                    ui.p.fill(rect(track.x, track.y, (track.w * percent as f32 / 100.0).max(5.0), track.h), 2.5, col);
+                }
+            } else {
+                ui.text(&level, rect(r.x, r.y + 30.0, r.w, 18.0), 12.0, 400, c.dim);
             }
-            line.cut_right(6.0);
             ui.text(&b.name, line, 13.5, 600, c.text);
-            let track = rect(r.x, r.y + 37.0, r.w, 5.0);
-            ui.p.fill(track, 2.5, c.track);
-            if b.percent > 0 {
-                ui.p.fill(rect(track.x, track.y, (track.w * b.percent as f32 / 100.0).max(5.0), track.h), 2.5, col);
-            }
             let spot = ui.spot(row, &b.name, 16.0, Act::DeviceSettings(b.kind, b.container));
             spot.detail = if b.charging { format!("{level}, {}", tr("Charging")) } else { level };
             spot.tip = Some(tr("Open settings").into());
@@ -1099,11 +1103,12 @@ mod tests {
         assert!(empty.spots.iter().any(|s| matches!(s.act, Act::RefreshBatteries)));
         st.refreshing_batteries = true;
         assert!(!header(&st).spots.iter().any(|s| matches!(s.act, Act::RefreshBatteries)));
-        st.batteries = (1..=8).map(|container| Battery { name: "X9".into(), kind: DeviceKind::Headphones, container, percent: 50, charging: false }).collect();
+        st.batteries = (1..=8).map(|container| Battery { name: "Buds".into(), kind: DeviceKind::Headphones, container, percent: (container != 1).then_some(50), charging: false }).collect();
         let (area, height) = header(&st).body.unwrap();
         assert!(height > area.h);
         let list = easel.draw(&st, ctx, (area.w, height), |ui| body(ui, &panel));
         assert_eq!(list.spots.len(), 8);
+        assert_eq!(list.spots[0].detail, tr("Connected"));
         for (i, row) in list.spots.iter().enumerate() {
             assert!(matches!(row.act, Act::DeviceSettings(DeviceKind::Headphones, id) if id == i as u128 + 1));
             assert_eq!(row.detail, st.batteries[i].level());

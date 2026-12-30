@@ -515,6 +515,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.meters",
             "bar.disk",
             "bar.battery_percentages",
+            "bar.show_devices_without_level",
             "bar.drive",
             "bar.adapter",
             "bar.bits",
@@ -1054,6 +1055,7 @@ fn island_options(l: &mut List, i: Island) {
         Island::Ai => ai_options(l),
         Island::Batteries => {
             l.toggle(tr("Show battery percentages"), "", cfg.bar.battery_percentages, |c| c.bar.battery_percentages ^= true);
+            l.toggle(tr("Show devices with unknown battery levels"), "", cfg.bar.show_devices_without_level, |c| c.bar.show_devices_without_level ^= true);
         }
         Island::Disk => {
             l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
@@ -1951,6 +1953,26 @@ mod tests {
             st.settings_groups.toggle(group, now, still);
             assert!(visible(&draw(&st, page)), "{group:?}");
         }
+    }
+
+    #[test]
+    fn devices_without_levels_have_their_own_switch() {
+        let easel = Easel::new();
+        let mut st = state();
+        st.cfg.bar.put(Island::Batteries, Some(Zone::Left));
+        st.cfg.bar.battery_percentages = true;
+        let draw = |st: &State| easel.draw(st, screen(1080.0), (612.0, 2800.0), |ui| body(ui, Page::Islands));
+        let title = tr("Show devices with unknown battery levels");
+        assert!(!draw(&st).spots.iter().any(|s| s.label == title));
+        st.settings_groups.toggle(SettingsGroup::IslandOptions(Island::Batteries), Instant::now(), Motion { reduced: true, ..Default::default() });
+        let off = draw(&st);
+        let switch = off.spots.iter().find(|s| s.label == title).unwrap();
+        assert_eq!(switch.role, Role::Toggle(false));
+        let Act::Set(toggle) = &switch.act else { panic!() };
+        toggle(&mut st.cfg);
+        assert!(st.cfg.bar.show_devices_without_level && st.cfg.bar.battery_percentages);
+        assert!(draw(&st).spots.iter().any(|s| s.label == title && s.role == Role::Toggle(true)));
+        assert!(!st.cfg.reset(&reset(Page::Islands).1).bar.show_devices_without_level);
     }
 
     #[test]

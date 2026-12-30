@@ -90,6 +90,7 @@ When low = Kai senka
 Batteries of devices = Įrenginių akumuliatoriai
 Device batteries = Įrenginių baterijos
 Show battery percentages = Rodyti baterijos įkrovą procentais
+Show devices with unknown battery levels = Rodyti įrenginius, kurių įkrova nežinoma
 No battery levels available. = Nėra duomenų apie baterijų įkrovą.
 A small ring for each one that is connected over Bluetooth = Mažas žiedas kiekvienam per „Bluetooth“ prijungtam įrenginiui
 Right-click the bar to open the quick settings. = Spustelėk juostą dešiniuoju mygtuku, kad atidarytum sparčiuosius nustatymus.

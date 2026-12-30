@@ -89,6 +89,7 @@ When low = Kun akku on vähissä
 Batteries of devices = Laitteiden akut
 Device batteries = Laitteiden akut
 Show battery percentages = Näytä varaustaso prosentteina
+Show devices with unknown battery levels = Näytä laitteet, joiden varaustasoa ei tiedetä
 No battery levels available. = Varaustietoja ei ole saatavilla.
 A small ring for each one that is connected over Bluetooth = Pieni rengas jokaiselle Bluetoothilla yhdistetylle laitteelle
 Right-click the bar to open the quick settings. = Avaa pika-asetukset napsauttamalla palkkia hiiren oikealla painikkeella.

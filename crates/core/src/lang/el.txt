@@ -88,6 +88,7 @@ When low = Όταν είναι χαμηλή
 Batteries of devices = Μπαταρίες συσκευών
 Device batteries = Μπαταρίες συσκευών
 Show battery percentages = Εμφάνιση ποσοστού μπαταρίας
+Show devices with unknown battery levels = Εμφάνιση συσκευών με άγνωστη στάθμη μπαταρίας
 No battery levels available. = Δεν υπάρχουν διαθέσιμα στοιχεία για τη στάθμη της μπαταρίας.
 A small ring for each one that is connected over Bluetooth = Ένας μικρός δακτύλιος για κάθε συσκευή που συνδέεται με Bluetooth
 Right-click the bar to open the quick settings. = Κάνε δεξί κλικ στη γραμμή για να ανοίξεις τις γρήγορες ρυθμίσεις.

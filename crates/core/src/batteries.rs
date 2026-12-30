@@ -7,13 +7,14 @@ pub struct Battery {
     pub kind: DeviceKind,
     /// Windows groups the interfaces of one physical device under this ID. Zero if unavailable.
     pub container: u128,
-    pub percent: u8,
+    /// Connected Bluetooth devices may have no reported charge.
+    pub percent: Option<u8>,
     pub charging: bool,
 }
 
 impl Battery {
     pub fn level(&self) -> String {
-        crate::i18n::percent(self.percent)
+        self.percent.map_or_else(|| crate::i18n::tr("Connected").into(), crate::i18n::percent)
     }
 }
 
@@ -25,20 +26,26 @@ pub struct Receivers {
 }
 
 impl Receivers {
-    /// Start with the existing Bluetooth list. Where Windows has no level, keep the HID reading.
-    pub fn merge(&self, devices: &[Bluetooth]) -> Vec<Battery> {
-        let mut all: Vec<_> =
-            devices.iter().filter(|d| d.connected).filter_map(|d| Some(Battery { name: d.name.clone(), kind: d.kind, container: d.container, percent: d.battery?, charging: false })).collect();
-        for b in &self.hid {
+    /// Prefer a Bluetooth level, then a HID reading, then the connection alone if requested.
+    pub fn merge(&self, devices: &[Bluetooth], show_without_level: bool) -> Vec<Battery> {
+        let connected = devices.iter().filter(|d| d.connected);
+        let entry = |d: &Bluetooth| Battery { name: d.name.clone(), kind: d.kind, container: d.container, percent: d.battery, charging: false };
+        let mut all: Vec<_> = connected.clone().filter(|d| d.battery.is_some()).map(entry).collect();
+        let unknown = connected.filter(|d| show_without_level && d.battery.is_none()).map(entry);
+        for b in self.hid.iter().cloned().chain(unknown) {
             if b.container == 0 || !all.iter().any(|d| d.container == b.container) {
-                all.push(b.clone());
+                all.push(b);
             }
         }
         // Match each physical pad at most once, even when it appeared in both lists above.
-        let mut pads: Vec<_> = all.iter().filter(|b| b.kind == DeviceKind::Gamepad).map(|b| b.name.clone()).collect();
+        let mut pads: Vec<_> = (0..all.len()).filter(|&i| all[i].kind == DeviceKind::Gamepad).collect();
         for b in &self.controllers {
-            if let Some(i) = pads.iter().position(|name| name.eq_ignore_ascii_case(&b.name)) {
-                pads.swap_remove(i);
+            if let Some(i) = pads.iter().position(|&i| all[i].name.eq_ignore_ascii_case(&b.name)) {
+                let pad = &mut all[pads.swap_remove(i)];
+                if pad.percent.is_none() {
+                    pad.percent = b.percent;
+                    pad.charging = b.charging;
+                }
             } else {
                 all.push(b.clone());
             }
@@ -48,14 +55,14 @@ impl Receivers {
     }
 }
 
-/// Keep the same order as the panel. When space runs out, drop the fullest first.
+/// Keep panel order. Give known levels priority, lowest first.
 pub fn on_bar(all: &[Battery]) -> Vec<&Battery> {
     let mut shown = Vec::with_capacity(4);
     for b in all {
         shown.push(b);
         if shown.len() > 3 {
-            let fullest = (0..shown.len()).max_by_key(|i| shown[*i].percent).unwrap();
-            shown.remove(fullest);
+            let drop = (0..shown.len()).max_by_key(|i| shown[*i].percent.unwrap_or(u8::MAX)).unwrap();
+            shown.remove(drop);
         }
     }
     shown
@@ -120,29 +127,72 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_missing_level_is_optional_but_zero_is_always_visible() {
+        let mut buds = Bluetooth { name: "AirPods Pro".into(), kind: DeviceKind::Headphones, connected: true, container: 7, ..Default::default() };
+        let receivers = Receivers::default();
+        assert!(receivers.merge(std::slice::from_ref(&buds), false).is_empty());
+        let all = receivers.merge(std::slice::from_ref(&buds), true);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].level(), crate::i18n::tr("Connected"));
+        assert_eq!(on_bar(&all), [&all[0]]);
+        buds.battery = Some(0);
+        assert_eq!(receivers.merge(std::slice::from_ref(&buds), false)[0].level(), crate::i18n::percent(0));
+        buds.connected = false;
+        buds.battery = None;
+        assert!(receivers.merge(&[buds], true).is_empty());
+    }
+
+    #[test]
+    fn a_headset_with_a_hid_reading_and_its_bluetooth_twin_stay_distinct() {
+        let headset = |container| Bluetooth { name: "Buds".into(), kind: DeviceKind::Headphones, connected: true, container, ..Default::default() };
+        let hid = Battery { name: "Buds".into(), kind: DeviceKind::Headphones, container: 7, percent: Some(52), charging: true };
+        let receivers = Receivers { hid: vec![hid.clone()], ..Default::default() };
+        assert_eq!(receivers.merge(&[headset(7), headset(8)], false), std::slice::from_ref(&hid));
+        let all = receivers.merge(&[headset(7), headset(8)], true);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0], hid);
+        assert_eq!((all[1].container, all[1].percent), (8, None));
+    }
+
+    #[test]
     fn only_a_connected_device_with_a_level_can_replace_a_hid_reading() {
-        let mouse = |container| Battery { name: "Mouse".into(), kind: DeviceKind::Mouse, container, percent: 40, charging: false };
+        let mouse = |container| Battery { name: "Mouse".into(), kind: DeviceKind::Mouse, container, percent: Some(40), charging: false };
         let bluetooth = |container, connected, battery| Bluetooth { name: "Mouse".into(), kind: DeviceKind::Mouse, container, connected, battery, ..Default::default() };
         let paired = [bluetooth(1, true, Some(0)), bluetooth(2, false, Some(30)), bluetooth(3, true, None)];
-        let all = Receivers { hid: vec![mouse(1), mouse(2), mouse(3), mouse(0), mouse(0)], controllers: vec![] }.merge(&paired);
-        assert_eq!(all.iter().map(|b| (b.container, b.percent)).collect::<Vec<_>>(), [(1, 0), (2, 40), (3, 40), (0, 40), (0, 40)]);
+        let all = Receivers { hid: vec![mouse(1), mouse(2), mouse(3), mouse(0), mouse(0)], controllers: vec![] }.merge(&paired, true);
+        assert_eq!(all.iter().map(|b| (b.container, b.percent)).collect::<Vec<_>>(), [(1, Some(0)), (2, Some(40)), (3, Some(40)), (0, Some(40)), (0, Some(40))]);
     }
 
     #[test]
     fn one_controller_report_per_pad_even_when_bluetooth_and_hid_overlap() {
-        let pad = |container, percent| Battery { name: "Pad".into(), kind: DeviceKind::Gamepad, container, percent, charging: false };
+        let pad = |container, percent| Battery { name: "Pad".into(), kind: DeviceKind::Gamepad, container, percent: Some(percent), charging: false };
         let known = Bluetooth { name: "PAD".into(), kind: DeviceKind::Gamepad, connected: true, container: 7, battery: Some(60), ..Default::default() };
         let found = Receivers { hid: vec![pad(7, 61)], controllers: vec![pad(0, 62), pad(0, 20)] };
-        let all = found.merge(&[known]);
-        assert_eq!(all.iter().map(|b| (b.container, b.percent)).collect::<Vec<_>>(), [(7, 60), (0, 20)]);
+        let all = found.merge(&[known], true);
+        assert_eq!(all.iter().map(|b| (b.container, b.percent)).collect::<Vec<_>>(), [(7, Some(60)), (0, Some(20))]);
+    }
+
+    #[test]
+    fn unknown_bluetooth_devices_do_not_hide_controller_readings() {
+        let mouse = Bluetooth { name: "Mouse".into(), kind: DeviceKind::Mouse, connected: true, container: 1, ..Default::default() };
+        let pad = Bluetooth { name: "Pad".into(), kind: DeviceKind::Gamepad, connected: true, container: 2, ..Default::default() };
+        let reading = Battery { name: "PAD".into(), kind: DeviceKind::Gamepad, container: 0, percent: Some(31), charging: true };
+        let receivers = Receivers { controllers: vec![reading.clone()], ..Default::default() };
+        let devices = [mouse, pad];
+        assert_eq!(receivers.merge(&devices, false), [reading]);
+        let all = receivers.merge(&devices, true);
+        assert_eq!(all.len(), 2);
+        assert_eq!((all[0].container, all[0].percent), (1, None));
+        assert_eq!((all[1].container, all[1].percent, all[1].charging), (2, Some(31), true));
     }
 
     #[test]
     fn lowest_three_in_panel_order() {
-        let all = [60, 90, 0, 100, 25].map(|percent| Battery { name: String::new(), kind: DeviceKind::Other, container: 0, percent, charging: false });
+        let all = [Some(60), Some(90), Some(0), Some(100), Some(25), None].map(|percent| Battery { name: String::new(), kind: DeviceKind::Other, container: 0, percent, charging: false });
         assert!(on_bar(&[]).is_empty());
         assert_eq!(on_bar(&all[..2]), [&all[0], &all[1]]);
         assert_eq!(on_bar(&all), [&all[0], &all[2], &all[4]]);
+        assert_eq!(on_bar(&all[2..]), [&all[2], &all[3], &all[4]]);
     }
 
     #[test]

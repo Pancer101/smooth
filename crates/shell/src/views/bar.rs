@@ -499,8 +499,8 @@ pub fn battery_color(b: &smooth_platform::power::Battery, c: &Palette, rest: Col
 pub(super) fn peripheral_color(b: &Battery, c: &Palette, rest: Color) -> Color {
     if b.charging {
         c.good
-    } else if b.percent <= Status::LOW {
-        device_color(b.percent, c)
+    } else if let Some(percent) = b.percent.filter(|&p| p <= Status::LOW) {
+        device_color(percent, c)
     } else {
         rest
     }
@@ -523,10 +523,14 @@ fn batteries(f: &mut Flow, all: &[Battery], percentages: bool) {
             f.gap(8.0);
         }
         f.add(26.0, |ui, r| {
-            ui.p.ring(r.cx(), r.cy(), 12.0, 2.0, b.percent as f32 / 100.0, peripheral_color(b, &c, c.accent), c.track);
-            ui.p.icon(device_glyph(b.kind), r, 13.0, c.text);
+            if let Some(percent) = b.percent {
+                ui.p.ring(r.cx(), r.cy(), 12.0, 2.0, percent as f32 / 100.0, peripheral_color(b, &c, c.accent), c.track);
+                ui.p.icon(device_glyph(b.kind), r, 13.0, c.text);
+            } else {
+                ui.p.icon(device_glyph(b.kind), r, 18.0, c.text);
+            }
         });
-        if percentages {
+        if percentages && b.percent.is_some() {
             f.step(4.0);
             let like = smooth_core::i18n::percent(100);
             f.sized(&b.level(), &like, 12.5, 600, peripheral_color(b, &c, c.text));
@@ -1888,12 +1892,14 @@ mod tests {
         st.batteries = ["A", "B", "C", "D"]
             .into_iter()
             .zip([10, 0, 100, 25])
-            .map(|(name, percent)| Battery { name: name.into(), kind: DeviceKind::Mouse, container: 0, percent, charging: percent == 0 })
+            .map(|(name, percent)| Battery { name: name.into(), kind: DeviceKind::Mouse, container: 0, percent: Some(percent), charging: percent == 0 })
             .collect();
+        st.batteries.push(Battery { name: "Buds".into(), kind: DeviceKind::Headphones, container: 7, percent: None, charging: false });
         let description = detail(&st, Island::Batteries, 0);
         for b in &st.batteries {
-            assert!(description.contains(&format!("{} {}", b.name, smooth_core::i18n::percent(b.percent))));
+            assert!(description.contains(&format!("{} {}", b.name, b.level())));
         }
+        assert!(description.contains(tr("Connected")));
         assert!(description.contains(tr("Charging")));
     }
 

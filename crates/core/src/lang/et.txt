@@ -88,6 +88,7 @@ When low = Kui aku on tühjenemas
 Batteries of devices = Seadmete akud
 Device batteries = Seadmete akud
 Show battery percentages = Kuva aku laetust protsentides
+Show devices with unknown battery levels = Kuva teadmata laetustasemega seadmed
 No battery levels available. = Aku laetuse andmed puuduvad.
 A small ring for each one that is connected over Bluetooth = Väike rõngas igale Bluetoothiga ühendatud seadmele
 Right-click the bar to open the quick settings. = Paremklõps ribal avab kiirsätted.

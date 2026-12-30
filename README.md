@@ -104,7 +104,9 @@ you do not need can be hidden, all under *Settings → Islands*.
 
 **Device batteries** in *Settings → Islands* shows charge levels for Bluetooth devices, controllers and supported
 USB receivers, including the MCHOSE X9 over 2.4 GHz. Expand the row to show percentages. The bar shows up to three
-devices with the lowest charge. Open the island to see all readings and click a device to reach its Windows settings.
+devices, giving priority to the lowest charge levels. Turn on *Show devices with unknown battery levels* to include
+connected Bluetooth devices that do not report a charge. This option is off by default. These devices have an icon
+without a ring and the panel says *Connected*. Click a device to open its Windows settings.
 
 ![Light theme: weather, home panel and Start](docs/images/light.jpg)
 
