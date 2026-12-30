@@ -99,12 +99,14 @@ hotspot, VPN, battery saver, muting the microphones, and what a second screen sh
 While a USB stick, a card or an external disk is plugged in, it has a line there to open or eject it.
 
 **The language of the keyboard** stands next to them as soon as you have more than one: a click opens the list, the wheel
-goes to the next. The clock can have seconds and other dates, the batteries of your Bluetooth devices can be small rings, and what
-you do not need can be hidden, all under *Settings → Islands*.
+goes to the next. Under *Settings → Islands* you can show seconds, choose the date format and hide status icons.
 
-**Device batteries** in *Settings → Islands* shows charge levels for Bluetooth devices, controllers and supported
-USB receivers, including the MCHOSE X9 over 2.4 GHz. Expand the row to show percentages. The bar shows up to three
-devices, giving priority to the lowest charge levels. Turn on *Show devices with unknown battery levels* to include
+**Device batteries** in *Settings → Islands* brings Bluetooth devices, controllers and devices with supported USB
+receivers, including the MCHOSE X9 over 2.4 GHz, together on one island. If you used the Bluetooth rings by the clock,
+the island takes their place unless you already put it elsewhere. Expand the row to show percentages. The bar shows
+up to three devices, giving priority to the lowest charge levels. Open the island to see all readings.
+
+Turn on *Show devices with unknown battery levels* to include
 connected Bluetooth devices that do not report a charge. This option is off by default. These devices have an icon
 without a ring and the panel says *Connected*. Click a device to open its Windows settings.
 

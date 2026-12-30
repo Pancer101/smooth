@@ -259,10 +259,18 @@ method writes (あ or A) has to be asked of the other window; that waits 100 ms 
 ## Batteries of devices
 
 Windows keeps the battery of a headset, and of anything with the battery service of Bluetooth, as a property of a device that its driver has made.
-Reading it asks nothing of the device itself. `core/bluetooth.rs` finds out which device that belongs to: both carry the same container number, and only
-without one the names decide. It is read when the quick settings open. While there are rings on the bar, Windows also tells when a device comes or
-goes, and the levels are read then and every ten minutes. Without the rings nothing listens. What makers send in their own way, mostly
-to a receiver in a USB port, is not known to Windows and not shown.
+Reading it asks nothing of the device itself. In `core/bluetooth.rs` the container number matches a reading to a device.
+Names help when the number is missing. Quick settings can request Bluetooth readings independently of the bar.
+
+While the device batteries island or its panel is visible, Smooth watches Bluetooth connections and refreshes the levels
+on changes and every ten minutes. It also checks supported USB receivers and controllers every 30 seconds.
+The panel and bar use the same list from `core/batteries.rs`. A connected device with a Bluetooth level takes precedence
+over a receiver reading for the same container. The bar keeps up to three devices with the lowest charge.
+
+When one supported pair of AirPods is connected and Windows reports no level, a passive Bluetooth watcher
+listens for that model while the island is visible. An estimate expires after 15 seconds and is hidden when
+multiple senders match. The lower earbud determines its place on the bar. Devices with no reading appear
+only when requested and come after devices with a known level.
 
 ## Sticks and disks
 

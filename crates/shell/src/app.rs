@@ -133,7 +133,7 @@ pub enum Tick {
     Rescan,
     /// Switch night light, once the clicks have stopped.
     Night,
-    /// Read the batteries of the devices with a ring.
+    /// Refresh the Bluetooth readings for the device batteries island.
     Devices,
     Weather,
     Calendars,
@@ -1534,30 +1534,26 @@ impl App {
         self.visible && !self.game && (self.panel() == Some(&What::Widget(Island::Batteries)) || self.shows(|i| i == Island::Batteries))
     }
 
-    /// Share the Bluetooth watcher with the status rings. Only the standalone island needs HID reads.
+    /// The island and its panel share the Bluetooth watcher and the receiver polls.
     fn look_at_devices(&mut self) {
-        let island = self.showing_batteries();
-        let target = if island { smooth_core::airpods::target(&self.st.net.devices) } else { None };
+        let on = self.showing_batteries();
+        let target = if on { smooth_core::airpods::target(&self.st.net.devices) } else { None };
         if self.devices.airpods.as_ref().map(|w| w.target) != target {
             self.devices.airpods = target.map(|t| os::airpods::watch(t, self.link.post(Msg::AirPods)));
             self.st.batteries = self.devices.readings(&self.st);
             self.dirty |= topic::BATTERIES;
         }
-        if island {
-            if !self.waiting(Tick::Batteries) {
-                self.after(Tick::Batteries, 0);
-            }
-        } else {
-            self.cancel(Tick::Batteries);
-        }
-        let on = island || (self.st.cfg.status.devices && self.visible);
         if on != self.devices.watched {
             (self.devices.watched, self.devices.next) = (on, Instant::now());
             let _ = self.to.net.send(net::Cmd::WatchDevices(on));
         }
-        if island || (on && self.shows(|i| i == Island::Status) && !self.game) {
+        if on {
+            if !self.waiting(Tick::Batteries) {
+                self.after(Tick::Batteries, 0);
+            }
             self.at(Tick::Devices, self.devices.next);
         } else {
+            self.cancel(Tick::Batteries);
             self.cancel(Tick::Devices);
         }
     }

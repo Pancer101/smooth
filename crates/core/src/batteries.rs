@@ -229,6 +229,15 @@ mod tests {
     }
 
     #[test]
+    fn the_bar_shows_the_lowest_levels_across_bluetooth_and_receivers() {
+        let d = |name: &str, connected, battery| Bluetooth { name: name.into(), connected, battery, ..Default::default() };
+        let devices = [d("a", true, Some(90)), d("b", true, Some(12)), d("c", true, None), d("d", true, Some(100)), d("f", false, Some(1))];
+        let headset = Battery { name: "e".into(), kind: DeviceKind::Headphones, container: 5, percent: Some(50), charging: false, airpods: None };
+        let all = Receivers { hid: vec![headset], controllers: vec![] }.merge(&devices, true, None);
+        assert_eq!(on_bar(&all).iter().map(|b| (b.name.as_str(), b.percent)).collect::<Vec<_>>(), [("a", Some(90)), ("b", Some(12)), ("e", Some(50))]);
+    }
+
+    #[test]
     fn lowest_three_in_panel_order() {
         let all =
             [Some(60), Some(90), Some(0), Some(100), Some(25), None].map(|percent| Battery { name: String::new(), kind: DeviceKind::Other, container: 0, percent, charging: false, airpods: None });

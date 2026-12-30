@@ -153,8 +153,10 @@ impl List<'_, '_, '_> {
     /// Whether this row has to do with what is looked for. Above the first one of a page goes the name of the page.
     fn wanted(&mut self, title: &str, sub: &str) -> bool {
         let Some(f) = &mut self.find else { return true };
+        // The old clock setting now leads to the same island, even when it is off.
+        let alias = if title == tr("Device batteries") { tr("Batteries of devices") } else { "" };
         // Those who read about a setting in English find it in every language.
-        let texts = [title, sub, f.section].map(|t| [t, english(t).unwrap_or("")]).concat();
+        let texts = [title, sub, f.section, alias].map(|t| [t, english(t).unwrap_or("")]).concat();
         if !mentions(self.ui.st.draft(Field::Find), &texts) {
             return false;
         }
@@ -302,12 +304,14 @@ impl List<'_, '_, '_> {
         }
         Some(control)
     }
-    /// What to say about an island on the screen the settings are on: nothing, or that it has no room there.
+    /// A warning about room takes precedence over the island's description.
     fn room(&mut self, i: Island) -> &'static str {
         let ui = &self.ui;
         self.warn = self.lost.get_or_insert_with(|| crate::layout::no_room(ui.st, ui.p.shared(), ui.ctx)).contains(&i);
         if self.warn {
             tr("Not enough room on this screen")
+        } else if i == Island::Batteries {
+            tr("Bluetooth and USB receivers")
         } else {
             ""
         }
@@ -529,7 +533,6 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "status.calendar",
             "status.hidden",
             "status.battery_percent",
-            "status.devices",
             "status.keyboard",
             "status.keyboard_pill",
             "pill.at_rest",
@@ -1023,9 +1026,6 @@ fn islands(l: &mut List) {
                 );
             },
         );
-    }
-    if st.net.bluetooth.is_some() {
-        l.toggle(tr("Batteries of devices"), tr("A small ring for each one that is connected over Bluetooth"), cfg.status.devices, |c| c.status.devices ^= true);
     }
     if !super::bar::opens_quick(st) {
         l.note(tr("Right-click the bar to open the quick settings."));
@@ -1917,6 +1917,24 @@ mod tests {
         assert!(has_child(&draw(&st)));
         st.cfg.search.files = false;
         assert!(!has_child(&draw(&st)));
+    }
+
+    #[test]
+    fn bluetooth_and_receivers_share_one_setting() {
+        let easel = Easel::new();
+        let mut st = state();
+        st.net.bluetooth = Some(true);
+        st.cfg.bar.put(Island::Batteries, None);
+        for query in ["", tr("Batteries of devices"), "USB", "Bluetooth"] {
+            st.drafts.insert(Field::Find, smooth_core::edit::TextBox::new(query));
+            let out = easel.draw(&st, screen(1080.0), (612.0, 3000.0), |ui| {
+                let area = ui.p.area();
+                fill(ui, area, false, Page::Islands);
+            });
+            let choices = out.spots.iter().filter(|s| s.detail == tr("Device batteries")).count();
+            assert_eq!(choices, 4, "one placement row for {query:?}");
+            assert!(!out.spots.iter().any(|s| s.label == tr("Batteries of devices") && matches!(s.role, Role::Toggle(_))));
+        }
     }
 
     #[test]

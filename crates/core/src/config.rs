@@ -811,10 +811,13 @@ impl Bar {
     /// What is pinned needs an island. It starts next to the clock, wherever that is.
     pub fn place_tray(&mut self) {
         if self.zone(Island::Tray).is_none() && self.has_tray() {
-            let row = self.row_mut(self.zone(Island::Status).unwrap_or_default());
-            let at = row.iter().position(|i| *i == Island::Status).unwrap_or(0);
-            row.insert(at, Island::Tray);
+            self.insert_before_clock(Island::Tray);
         }
+    }
+    fn insert_before_clock(&mut self, island: Island) {
+        let row = self.row_mut(self.zone(Island::Status).unwrap_or_default());
+        let at = row.iter().position(|i| *i == Island::Status).unwrap_or(0);
+        row.insert(at, island);
     }
     pub fn toggle_tray_pin(&mut self, key: &str) {
         if self.tray_pins.iter().any(|k| k == key) {
@@ -956,8 +959,6 @@ pub struct Status {
     pub calendar: bool,
     pub hidden: Vec<Symbol>,
     pub battery_percent: Percentage,
-    /// A ring for the battery of each Bluetooth device that is connected.
-    pub devices: bool,
     pub keyboard: Shows,
     /// The pill names the new language when it changes.
     pub keyboard_pill: bool,
@@ -1355,17 +1356,7 @@ impl Default for QuickCfg {
 }
 impl Default for Status {
     fn default() -> Self {
-        Self {
-            seconds: false,
-            date: DateShows::Day,
-            two_lines: false,
-            calendar: false,
-            hidden: vec![],
-            battery_percent: Percentage::Always,
-            devices: false,
-            keyboard: Shows::Auto,
-            keyboard_pill: true,
-        }
+        Self { seconds: false, date: DateShows::Day, two_lines: false, calendar: false, hidden: vec![], battery_percent: Percentage::Always, keyboard: Shows::Auto, keyboard_pill: true }
     }
 }
 impl Default for PillCfg {
@@ -1582,6 +1573,16 @@ impl Config {
             c.general.week = if monday { Week::Monday } else { Week::Sunday };
         }
         c.repair();
+        // The old Bluetooth rings lived inside the clock. Keep their place and screens
+        // unless the user already arranged the device batteries island independently.
+        if t.get("status").and_then(|s| s.get("devices")?.as_bool()) == Some(true) && c.bar.zone(Island::Batteries).is_none() {
+            c.bar.insert_before_clock(Island::Batteries);
+            for screen in c.bar.screens.values_mut() {
+                if screen.without.contains(&Island::Status) && !screen.without.contains(&Island::Batteries) {
+                    screen.without.push(Island::Batteries);
+                }
+            }
+        }
         c
     }
     /// Without ours, those of Windows are all there is.
@@ -1783,6 +1784,30 @@ mod tests {
         assert_eq!(c.reset(&["bar.pins", "bar.none", "none.at_all"]).bar.pins, None);
         assert_eq!((c.bar.zone(Island::Tray), c.reset(&["bar.order"]).bar.zone(Island::Tray)), (None, Some(Zone::Middle)));
     }
+    #[test]
+    fn old_bluetooth_rings_move_next_to_the_clock_once() {
+        use Island::*;
+        let mut c = Config::parse("[status]\ndevices = true\n[bar]\nright = ['network', 'status', 'show-desktop']\n[bar.screens.projector]\nwithout = ['status']");
+        assert_eq!(c.bar.right, [Network, Batteries, Status, ShowDesktop]);
+        assert!(!c.bar.is_on(Batteries, "projector"));
+        assert!(c.bar.is_on(Batteries, "desk"));
+        let saved = toml::to_string(&c).unwrap();
+        assert!(!saved.contains("devices ="));
+        assert_eq!(Config::parse(&saved), c);
+        c.bar.put(Batteries, None);
+        assert_eq!(Config::parse(&toml::to_string(&c).unwrap()).bar.zone(Batteries), None);
+    }
+
+    #[test]
+    fn an_existing_battery_island_keeps_its_position_and_preferences() {
+        use Island::*;
+        let c = Config::parse("[status]\ndevices = true\n[bar]\nleft = ['batteries', 'network']\nright = ['status']\nbattery_percentages = true\n[bar.screens.projector]\nwithout = ['status']");
+        assert_eq!(c.bar.left, [Batteries, Network]);
+        assert_eq!(c.bar.right, [Status]);
+        assert!(c.bar.battery_percentages && c.bar.is_on(Batteries, "projector"));
+        assert_eq!(Config::parse("[status]\ndevices = false").bar.zone(Batteries), None);
+    }
+
     #[test]
     fn device_batteries_and_their_options_are_opt_in() {
         let mut c = Config::default();
